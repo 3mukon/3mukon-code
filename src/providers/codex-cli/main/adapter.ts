@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
+  inProbeFolder,
   Probes,
-  toolsetErrorMessage,
   type Provider,
   type ProviderSession,
   type SessionEventListener,
@@ -13,6 +9,7 @@ import {
   type TitleRequest,
   type Toolset,
   type ToolsetAccess,
+  toolsetErrorMessage,
 } from '../../../sessions/main/provider';
 import type {
   ApprovalAnswer,
@@ -149,9 +146,6 @@ function sandboxLevel(policy: SandboxPolicy): SandboxLevel | undefined {
 // runs, so the agent's commands do not see it.
 const TOOLSET_VARIABLE = 'TOOLSET_3MUKON_CODE_TOKEN';
 
-// The folders of the probes still listing models, removed as the app's process exits, should it quit
-// during a probe, so that quitting leaves none behind.
-const probeFolders = new Set<string>();
 // How long a title may take to be written, from the start of its app-server, before it fails.
 const TITLE_TIMEOUT_MS = 120_000;
 // The items a title's turn may hold: the prompt, the agent's reasoning and its reply.
@@ -159,9 +153,6 @@ const TITLE_ITEMS = new Set<string>(['userMessage', 'reasoning', 'agentMessage']
 // The instructions a title's thread runs with beside Codex's own.
 const TITLE_INSTRUCTIONS =
   'You write short titles for conversations. Reply with the title alone, and run no commands.';
-process.on('exit', () => {
-  for (const folder of probeFolders) rmSync(folder, { recursive: true, force: true });
-});
 
 // The app-server's settings for the app's toolset (ADR-0023): its address, the variable that holds the
 // session's credential, its tools allowed without asking, and how long a call may take, as the toolset
@@ -272,14 +263,7 @@ export function createCodexProvider({
       const rpc = session.accountRpc();
       if (rpc !== null) return use(rpc);
     }
-    const cwd = await mkdtemp(join(tmpdir(), 'codex-account-'));
-    probeFolders.add(cwd);
-    try {
-      return await withCodex(probeConnect, cwd, use);
-    } finally {
-      probeFolders.delete(cwd);
-      await rm(cwd, { recursive: true, force: true });
-    }
+    return inProbeFolder('codex-account-', (cwd) => withCodex(probeConnect, cwd, use));
   };
   return {
     id: 'codex-cli',
@@ -342,31 +326,21 @@ export function createCodexProvider({
     async listModels(gateway, folder) {
       const own =
         gateway === null ? NO_DEFAULTS : gatewayDefaults(await readGateway(gatewaysDir, gateway));
-      const cwd = await mkdtemp(join(tmpdir(), 'codex-models-'));
-      probeFolders.add(cwd);
-      try {
-        return await withCodex(probeConnect, cwd, async (rpc) => {
+      return inProbeFolder('codex-models-', (cwd) =>
+        withCodex(probeConnect, cwd, async (rpc) => {
           const models = await allModels(rpc);
           return modelOptions(models, overGateway(own, await configuredDefaults(rpc, folder)));
-        });
-      } finally {
-        probeFolders.delete(cwd);
-        await rm(cwd, { recursive: true, force: true });
-      }
+        }),
+      );
     },
     // A title from an ephemeral thread of a short-lived app-server (ADR-0035), which Codex keeps no
     // rollout of.
     async writeTitle(request) {
       const gateway =
         request.gateway === null ? null : await readGateway(gatewaysDir, request.gateway);
-      const cwd = await mkdtemp(join(tmpdir(), 'codex-title-'));
-      probeFolders.add(cwd);
-      try {
-        return await writeTitle(probeConnect, cwd, request, request.gateway, gateway);
-      } finally {
-        probeFolders.delete(cwd);
-        await rm(cwd, { recursive: true, force: true });
-      }
+      return inProbeFolder('codex-title-', (cwd) =>
+        writeTitle(probeConnect, cwd, request, request.gateway, gateway),
+      );
     },
     readAccount(withUsage) {
       return withAccount((rpc) => readCodexAccount(rpc, withUsage));

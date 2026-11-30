@@ -1,9 +1,5 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   getSessionInfo,
   getSessionMessages,
@@ -23,10 +19,11 @@ import {
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import {
-  Probes,
-  toolsetErrorMessage,
-  toolsetError,
+  type HostContextDelivery,
+  type HostTurnContext,
+  inProbeFolder,
   type ProbeProcess,
+  Probes,
   type Provider,
   type ProviderSession,
   type SessionEventListener,
@@ -34,8 +31,8 @@ import {
   type TitleRequest,
   type Toolset,
   type ToolsetAccess,
-  type HostTurnContext,
-  type HostContextDelivery,
+  toolsetError,
+  toolsetErrorMessage,
 } from '../../../sessions/main/provider';
 import type { Availability } from '../../../sessions/shared/automation';
 import { registeredTool, toolsetReceipt } from '../../../sessions/shared/toolset-result';
@@ -91,13 +88,6 @@ const TITLE_SYSTEM_PROMPT =
 const COUNT_TIMEOUT_MS = 5_000;
 // How long a gateway switch waits for the switches already sent to the process it ends.
 const SENT_TIMEOUT_MS = 10_000;
-
-// The folders of the probes still listing models, removed as the app's process exits, should it quit
-// during a probe, so that quitting leaves none behind.
-const probeFolders = new Set<string>();
-process.on('exit', () => {
-  for (const folder of probeFolders) rmSync(folder, { recursive: true, force: true });
-});
 
 // The environment that keeps the app's own copy of Claude Code from updating itself, since it follows
 // the version the app pins (ADR-0039); the user's CLI updates as the user has it.
@@ -256,29 +246,27 @@ function usageOf(query: Query): Promise<SDKControlGetUsageResponse> {
 // The plan's usage limits from a Claude Code that initializes and is closed before any message, as
 // the models' probe does, on the user's own settings with their hooks off.
 async function probeUsage(probes: Probes, binary: Binary): Promise<SDKControlGetUsageResponse> {
-  const cwd = await mkdtemp(join(tmpdir(), 'claude-code-usage-'));
-  probeFolders.add(cwd);
-  let probe: ClaudeProbe | undefined;
-  try {
-    probe = await startProbe(probes, {
-      pathToClaudeCodeExecutable: binary.path,
-      cwd,
-      persistSession: false,
-      env: { ...process.env, ...updaterOff(binary), CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
-      settingSources: ['user'],
-      settings: { disableAllHooks: true },
-    });
-    await withinTime(
-      probe.query.initializationResult(),
-      PROBE_TIMEOUT_MS,
-      'Claude Code did not start in time to read its usage.',
-    );
-    return await usageOf(probe.query);
-  } finally {
-    void probe?.stop();
-    probeFolders.delete(cwd);
-    await rm(cwd, { recursive: true, force: true });
-  }
+  return inProbeFolder('claude-code-usage-', async (cwd) => {
+    let probe: ClaudeProbe | undefined;
+    try {
+      probe = await startProbe(probes, {
+        pathToClaudeCodeExecutable: binary.path,
+        cwd,
+        persistSession: false,
+        env: { ...process.env, ...updaterOff(binary), CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
+        settingSources: ['user'],
+        settings: { disableAllHooks: true },
+      });
+      await withinTime(
+        probe.query.initializationResult(),
+        PROBE_TIMEOUT_MS,
+        'Claude Code did not start in time to read its usage.',
+      );
+      return await usageOf(probe.query);
+    } finally {
+      void probe?.stop();
+    }
+  });
 }
 
 // A Claude Code started outside a session, with no message to send, such as the models' probe.
@@ -377,30 +365,28 @@ async function probeModels(
   binary: Binary,
   gatewayFile: string | null,
 ): Promise<ModelOption[]> {
-  const cwd = await mkdtemp(join(tmpdir(), 'claude-code-models-'));
-  probeFolders.add(cwd);
-  let probe: ClaudeProbe | undefined;
-  try {
-    probe = await startProbe(probes, {
-      pathToClaudeCodeExecutable: binary.path,
-      cwd,
-      persistSession: false,
-      env: { ...process.env, ...updaterOff(binary), CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
-      ...(gatewayFile === null
-        ? { settingSources: ['user'], settings: { disableAllHooks: true } }
-        : { settingSources: [], settings: gatewayFile }),
-    });
-    const init = await withinTime(
-      probe.query.initializationResult(),
-      PROBE_TIMEOUT_MS,
-      'Claude Code did not start in time to list its models.',
-    );
-    return modelOptions(init.models, (await countContext(probe.query))?.model);
-  } finally {
-    void probe?.stop();
-    probeFolders.delete(cwd);
-    await rm(cwd, { recursive: true, force: true });
-  }
+  return inProbeFolder('claude-code-models-', async (cwd) => {
+    let probe: ClaudeProbe | undefined;
+    try {
+      probe = await startProbe(probes, {
+        pathToClaudeCodeExecutable: binary.path,
+        cwd,
+        persistSession: false,
+        env: { ...process.env, ...updaterOff(binary), CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
+        ...(gatewayFile === null
+          ? { settingSources: ['user'], settings: { disableAllHooks: true } }
+          : { settingSources: [], settings: gatewayFile }),
+      });
+      const init = await withinTime(
+        probe.query.initializationResult(),
+        PROBE_TIMEOUT_MS,
+        'Claude Code did not start in time to list its models.',
+      );
+      return modelOptions(init.models, (await countContext(probe.query))?.model);
+    } finally {
+      void probe?.stop();
+    }
+  });
 }
 
 // A title from a Claude Code that answers one message and is closed (ADR-0035): in a throwaway
@@ -414,47 +400,45 @@ async function probeTitle(
   { model, effort, prompt }: TitleRequest,
 ): Promise<string> {
   const level = effortLevel(effort);
-  const cwd = await mkdtemp(join(tmpdir(), 'claude-code-title-'));
-  probeFolders.add(cwd);
-  let probe: ClaudeProbe | undefined;
-  try {
-    probe = await startProbe(
-      probes,
-      {
-        pathToClaudeCodeExecutable: binary.path,
-        cwd,
-        persistSession: false,
-        env: { ...process.env, ...updaterOff(binary), CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
-        ...(gatewayFile === null
-          ? { settingSources: ['user'], settings: { disableAllHooks: true } }
-          : { settingSources: [], settings: gatewayFile }),
-        systemPrompt: TITLE_SYSTEM_PROMPT,
-        tools: [],
-        mcpServers: {},
-        strictMcpConfig: true,
-        maxTurns: 1,
-        ...(model === null ? {} : { model }),
-        ...(level === null ? {} : { effort: level }),
-      },
-      [
+  return inProbeFolder('claude-code-title-', async (cwd) => {
+    let probe: ClaudeProbe | undefined;
+    try {
+      probe = await startProbe(
+        probes,
         {
-          type: 'user',
-          uuid: randomUUID(),
-          message: { role: 'user', content: prompt },
-          parent_tool_use_id: null,
+          pathToClaudeCodeExecutable: binary.path,
+          cwd,
+          persistSession: false,
+          env: { ...process.env, ...updaterOff(binary), CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
+          ...(gatewayFile === null
+            ? { settingSources: ['user'], settings: { disableAllHooks: true } }
+            : { settingSources: [], settings: gatewayFile }),
+          systemPrompt: TITLE_SYSTEM_PROMPT,
+          tools: [],
+          mcpServers: {},
+          strictMcpConfig: true,
+          maxTurns: 1,
+          ...(model === null ? {} : { model }),
+          ...(level === null ? {} : { effort: level }),
         },
-      ],
-    );
-    return await withinTime(
-      replyOf(probe.query),
-      TITLE_TIMEOUT_MS,
-      'Claude Code did not write the title in time.',
-    );
-  } finally {
-    void probe?.stop();
-    probeFolders.delete(cwd);
-    await rm(cwd, { recursive: true, force: true });
-  }
+        [
+          {
+            type: 'user',
+            uuid: randomUUID(),
+            message: { role: 'user', content: prompt },
+            parent_tool_use_id: null,
+          },
+        ],
+      );
+      return await withinTime(
+        replyOf(probe.query),
+        TITLE_TIMEOUT_MS,
+        'Claude Code did not write the title in time.',
+      );
+    } finally {
+      void probe?.stop();
+    }
+  });
 }
 
 // The text of the turn's result, or its errors.

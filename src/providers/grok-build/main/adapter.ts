@@ -1,8 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   client,
   PROTOCOL_VERSION,
@@ -19,8 +15,10 @@ import {
   type StopReason,
 } from '@agentclientprotocol/sdk';
 import {
+  type HostContextDelivery,
+  type HostTurnContext,
+  inProbeFolder,
   Probes,
-  toolsetError,
   type Provider,
   type ProviderSession,
   type SessionEventListener,
@@ -28,8 +26,7 @@ import {
   type TitleRequest,
   type Toolset,
   type ToolsetAccess,
-  type HostTurnContext,
-  type HostContextDelivery,
+  toolsetError,
 } from '../../../sessions/main/provider';
 import { registeredTool, toolsetReceipt } from '../../../sessions/shared/toolset-result';
 import {
@@ -129,13 +126,6 @@ const SESSION_DELETE = '_x.ai/session/delete';
 const TITLE_TIMEOUT_MS = 120_000;
 
 const NO_GATEWAYS = 'Grok Build has no gateways; its custom models are among its models.';
-
-// The folders of the probes still listing models, removed as the app's process exits, should it quit
-// during a probe, so that quitting leaves none behind.
-const probeFolders = new Set<string>();
-process.on('exit', () => {
-  for (const folder of probeFolders) rmSync(folder, { recursive: true, force: true });
-});
 
 export type GrokBuildProviderOptions = {
   // The app's version, which Grok records as its client's.
@@ -282,33 +272,21 @@ export function createGrokBuildProvider(
     },
     async listModels(gateway) {
       if (gateway !== null) throw new Error(NO_GATEWAYS);
-      const cwd = await mkdtemp(join(tmpdir(), 'grok-models-'));
-      probeFolders.add(cwd);
-      try {
-        return await withGrok(
+      return inProbeFolder('grok-models-', (cwd) =>
+        withGrok(
           probeConnect,
           cwd,
           async (agent) =>
             catalogOf(
               (await listedModelState(agent.connection)) ?? agent.initialize._meta?.modelState,
             ).models,
-        );
-      } finally {
-        probeFolders.delete(cwd);
-        await rm(cwd, { recursive: true, force: true });
-      }
+        ),
+      );
     },
     // A title from a session of a short-lived process in a throwaway folder (ADR-0035), read-only,
     // which is deleted from Grok's history once it has answered.
     async writeTitle(request) {
-      const cwd = await mkdtemp(join(tmpdir(), 'grok-title-'));
-      probeFolders.add(cwd);
-      try {
-        return await writeTitle(probeConnect, cwd, request);
-      } finally {
-        probeFolders.delete(cwd);
-        await rm(cwd, { recursive: true, force: true });
-      }
+      return inProbeFolder('grok-title-', (cwd) => writeTitle(probeConnect, cwd, request));
     },
     // Through a running session's process, or else a short-lived one in a throwaway folder.
     async readAccount(withUsage) {
@@ -316,16 +294,9 @@ export function createGrokBuildProvider(
         const connection = session.accountConnection();
         if (connection !== null) return readGrokAccount(connection, withUsage);
       }
-      const cwd = await mkdtemp(join(tmpdir(), 'grok-account-'));
-      probeFolders.add(cwd);
-      try {
-        return await withGrok(probeConnect, cwd, ({ connection }) =>
-          readGrokAccount(connection, withUsage),
-        );
-      } finally {
-        probeFolders.delete(cwd);
-        await rm(cwd, { recursive: true, force: true });
-      }
+      return inProbeFolder('grok-account-', (cwd) =>
+        withGrok(probeConnect, cwd, ({ connection }) => readGrokAccount(connection, withUsage)),
+      );
     },
     async signInCommand() {
       if (!('install' in options)) throw new Error('This Grok Build has no binary of its own.');

@@ -67,6 +67,9 @@ describe('textStorage', () => {
     const storage = textStorage(join(data(), 'session-texts'));
     await expect(storage.write('../escape', 'x')).rejects.toThrow();
     await expect(storage.read('a/b')).rejects.toThrow();
+    // Once the storage has made its folder, which it starts as it opens, so that the folder is not
+    // made again after the test's own is removed.
+    expect(await storage.ids()).toEqual([]);
   });
 });
 

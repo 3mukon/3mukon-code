@@ -1,8 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   client,
   PROTOCOL_VERSION,
@@ -24,16 +20,17 @@ import {
 import type { AccountNews, AccountSource } from '../../../accounts/main/source';
 import type { Binary, ProviderInstall } from '../../../installs/main/install';
 import {
-  Probes,
-  toolsetError,
   type HostContextDelivery,
   type HostTurnContext,
+  inProbeFolder,
+  Probes,
   type Provider,
   type ProviderSession,
   type SessionEventListener,
   type StartOptions,
   type Toolset,
   type ToolsetAccess,
+  toolsetError,
 } from '../../../sessions/main/provider';
 import type {
   ApprovalAnswer,
@@ -111,13 +108,6 @@ const NO_GATEWAYS = 'Antigravity has no gateways; its models are those of its ow
 
 const NO_LEVELS =
   'Antigravity takes no sandbox level: its mode, auto or yolo, decides what its commands reach.';
-
-// The folders of the probes still running, removed as the app's process exits, should it quit during a
-// probe, so that quitting leaves none behind.
-const probeFolders = new Set<string>();
-process.on('exit', () => {
-  for (const folder of probeFolders) rmSync(folder, { recursive: true, force: true });
-});
 
 export type AntigravityProviderOptions = {
   // The app's version, which Antigravity records as its client's.
@@ -257,7 +247,7 @@ export function createAntigravityProvider(
     // which runs no turn and is closed once read.
     async listModels(gateway) {
       if (gateway !== null) throw new Error(NO_GATEWAYS);
-      return withFolder('antigravity-models-', (cwd) =>
+      return inProbeFolder('antigravity-models-', (cwd) =>
         withAgy(probeConnect, cwd, async ({ connection }) => {
           const created = await connection.agent.request('session/new', { cwd, mcpServers: [] });
           try {
@@ -272,7 +262,7 @@ export function createAntigravityProvider(
     },
     // Through a short-lived process in a throwaway folder.
     readAccount(withUsage) {
-      return withFolder('antigravity-account-', (cwd) =>
+      return inProbeFolder('antigravity-account-', (cwd) =>
         withAgy(probeConnect, cwd, ({ connection }) =>
           readAntigravityAccount(connection, withUsage),
         ),
@@ -298,20 +288,6 @@ export function createAntigravityProvider(
 
 function fromBinary(binary: Binary): StartAgy {
   return (cwd, args) => Promise.resolve(spawnAgy(binary.path, cwd, args, launchEnv(binary)));
-}
-
-async function withFolder<Result>(
-  prefix: string,
-  use: (cwd: string) => Promise<Result>,
-): Promise<Result> {
-  const cwd = await mkdtemp(join(tmpdir(), prefix));
-  probeFolders.add(cwd);
-  try {
-    return await use(cwd);
-  } finally {
-    probeFolders.delete(cwd);
-    await rm(cwd, { recursive: true, force: true });
-  }
 }
 
 async function connectAgy(

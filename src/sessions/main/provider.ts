@@ -1,3 +1,8 @@
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   ApprovalAnswer,
   HistoryEntry,
@@ -329,5 +334,42 @@ export class Probes {
     this.closing = true;
     await Promise.allSettled(this.starting);
     await Promise.allSettled([...this.running].map((probe) => probe.stop()));
+  }
+}
+
+// The folders the providers' probes work in, each known from the moment it is made until it has been
+// removed, and removed as the app's process exits should it quit before then, so that quitting leaves
+// none behind, whether a probe is working in its folder or removing it. Electron runs callbacks for a
+// while after the process's exit, during which a probe may still end or be asked for: from then on, no
+// folder is made, and one whose probe ends goes at once, since the process may end at any turn.
+const probeFolders = new Set<string>();
+let exiting = false;
+process.on('exit', () => {
+  exiting = true;
+  for (const folder of probeFolders) rmSync(folder, { recursive: true, force: true });
+});
+
+const EXITING = 'The app is quitting, so it starts no more processes.';
+// Read afresh each time, since the process may begin to exit while a probe awaits.
+const quitting = () => exiting;
+
+// Runs a probe's work in a throwaway folder of its own, made afresh in the temporary folder under the
+// prefix and readable by the user alone, and removes the folder once the work is done, however it
+// ends.
+export async function inProbeFolder<Result>(
+  prefix: string,
+  use: (cwd: string) => Promise<Result>,
+): Promise<Result> {
+  if (quitting()) throw new Error(EXITING);
+  const cwd = join(tmpdir(), `${prefix}${randomBytes(6).toString('hex')}`);
+  // Made in the turn it becomes known, so that the exit finds every folder there is.
+  mkdirSync(cwd, { mode: 0o700 });
+  probeFolders.add(cwd);
+  try {
+    return await use(cwd);
+  } finally {
+    if (quitting()) rmSync(cwd, { recursive: true, force: true });
+    else await rm(cwd, { recursive: true, force: true });
+    probeFolders.delete(cwd);
   }
 }

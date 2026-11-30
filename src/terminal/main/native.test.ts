@@ -22,8 +22,18 @@ describe('spawnPty', () => {
       expect(edits).toBe(true);
       expect(await cat.editing()).toBe(false);
     } finally {
+      // Once both have ended, since the shell saves its history in its home as it does.
+      const ended = [cat, shell].map(
+        (pty) =>
+          new Promise<void>((resolve) => {
+            pty.onExit(() => {
+              resolve();
+            });
+          }),
+      );
       cat.kill();
       shell.kill();
+      await Promise.all(ended);
       rmSync(home, { recursive: true, force: true });
     }
   });

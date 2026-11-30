@@ -1,5 +1,8 @@
+import { existsSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Probes } from './provider';
+import { inProbeFolder, Probes } from './provider';
 
 // A probe's process that ends when it is stopped, or on its own through end, and counts its stops.
 function fakeProbe() {
@@ -73,5 +76,27 @@ describe('Probes', () => {
       'no binary',
     );
     await probes.close();
+  });
+});
+
+describe('inProbeFolder', () => {
+  it('runs a probe in a folder of its own, made under the prefix and readable by the user alone, and removes it once the probe is done, however it ends', async () => {
+    let used = '';
+    const listed = await inProbeFolder('probe-test-', (cwd) => {
+      used = cwd;
+      expect(dirname(cwd)).toBe(tmpdir());
+      expect(basename(cwd)).toMatch(/^probe-test-[0-9a-f]{12}$/);
+      expect(statSync(cwd).mode & 0o777).toBe(0o700);
+      return Promise.resolve('listed');
+    });
+    expect(listed).toBe('listed');
+    expect(existsSync(used)).toBe(false);
+    await expect(
+      inProbeFolder('probe-test-', (cwd) => {
+        used = cwd;
+        return Promise.reject(new Error('refused'));
+      }),
+    ).rejects.toThrow('refused');
+    expect(existsSync(used)).toBe(false);
   });
 });
