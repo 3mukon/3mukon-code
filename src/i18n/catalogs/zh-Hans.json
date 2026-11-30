@@ -135,7 +135,10 @@
       "stop": "停止",
       "exited": "退出码 {{code}}",
       "stopped": "已停止",
-      "ended": "已结束，没有退出码"
+      "ended": "已结束，没有退出码",
+      "output": "输出",
+      "noOutput": "没有输出",
+      "lines_other": "{{count}} 行"
     },
     "compaction": {
       "manual": "压缩了对话",

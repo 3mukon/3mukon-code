@@ -55,6 +55,10 @@ import {
   Plug as LucidePlug,
   RefreshCw as LucideRefreshCw,
   Send as LucideSend,
+  Play as LucidePlay,
+  Square as LucideSquare,
+  SquareTerminal as LucideSquareTerminal,
+  CornerDownLeft as LucideCornerDownLeft,
   type LucideIcon,
   type LucideProps,
 } from 'lucide-react';
@@ -124,3 +128,7 @@ export const Send = decorative(LucideSend);
 export const Layers = decorative(LucideLayers);
 export const FoldVertical = decorative(LucideFoldVertical);
 export const PackageSearch = decorative(LucidePackageSearch);
+export const Play = decorative(LucidePlay);
+export const Square = decorative(LucideSquare);
+export const SquareTerminal = decorative(LucideSquareTerminal);
+export const CornerDownLeft = decorative(LucideCornerDownLeft);

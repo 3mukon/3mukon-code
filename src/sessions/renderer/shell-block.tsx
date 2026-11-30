@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -9,6 +10,15 @@ import {
   type SubmitEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  ChevronRight,
+  CornerDownLeft,
+  Lock,
+  Play,
+  Square,
+  SquareTerminal,
+  X,
+} from '../../ui/renderer/icons';
 
 // What a run gives back: what it prints, and its exit code, or null where it was stopped or could not
 // start.
@@ -102,33 +112,62 @@ type Phase =
   | { kind: 'running' }
   | { kind: 'ended'; code: number | null; stopped: boolean };
 
-// A shell block of the agent's with Run and Run in Terminal Panel at its right (ADR-0046). Run asks
-// first for sudo's password where the script uses sudo, which goes to the run alone and leaves the
-// field at once; while the script runs, the block says so and offers Stop, and its output shows under
-// it as it comes, then how it ended. Running again replaces the run, ending one still going. The
-// output stays in the page, never in the session, and a run still going as the page closes ends with
-// it.
+// How many lines output holds, a last one that no newline has ended yet included.
+export function lineCount(text: string): number {
+  if (text === '') return 0;
+  return text.replace(/\n$/, '').split('\n').length;
+}
+
+// One of the block's icon buttons, named for VoiceOver and in its tooltip.
+function IconButton({
+  label,
+  type = 'button',
+  disabled = false,
+  onClick,
+  children,
+}: {
+  label: string;
+  type?: 'button' | 'submit';
+  disabled?: boolean;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type={type}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="grid size-5 shrink-0 place-items-center rounded text-faint enabled:hover:bg-hover enabled:hover:text-ink disabled:opacity-50"
+    >
+      {children}
+    </button>
+  );
+}
+
+// A shell block of the agent's with Run and Run in Terminal Panel as icons at its right, inside its
+// frame, shown while the pointer is over the block or the keyboard's focus is on one of them
+// (ADR-0046). Run asks first, on a line beneath the block, for sudo's password where the script uses
+// sudo, which goes to the run alone and leaves the field at once; while the script runs, Run becomes
+// Stop. Once a run starts, a line beneath the block says how it stands and how many lines it has
+// printed, and opens to show its output: folded at first, and kept open or folded for the next run
+// as the user left it, which replaces the output. The output stays in the page, never in the
+// session, and a run still going as the page closes ends with it.
 export function ShellBlock({ code, drawn }: { code: string; drawn: ReactNode }) {
   const { t } = useTranslation();
   const actions = useContext(CommandActionsContext);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [output, setOutput] = useState('');
   const [password, setPassword] = useState('');
+  const [open, setOpen] = useState(false);
+  const outputId = useId();
   const shown = useMemo(() => plainOutput(output), [output]);
+  // The run going, if any: Run gives way to Stop until it ends, so that one runs at a time.
   const running = useRef<{ stop(): void } | null>(null);
-  // Which run the block shows: what an earlier one prints or how it ends no longer reaches it.
-  const showing = useRef(0);
   const stopping = useRef(false);
-  // Ends the run still going, if any, and lets go of it.
-  const forget = () => {
-    showing.current += 1;
-    const run = running.current;
-    running.current = null;
-    run?.stop();
-  };
   useEffect(
     () => () => {
-      showing.current += 1;
       running.current?.stop();
     },
     [],
@@ -136,24 +175,26 @@ export function ShellBlock({ code, drawn }: { code: string; drawn: ReactNode }) 
   if (actions === undefined) return drawn;
 
   const start = (given?: string) => {
-    forget();
-    const mine = showing.current;
     stopping.current = false;
     setOutput('');
     setPhase({ kind: 'running' });
-    const run = actions.run(code, given, {
+    running.current = actions.run(code, given, {
       output: (data) => {
-        if (showing.current !== mine) return;
         setOutput((before) => (before + data).slice(-OUTPUT_LIMIT));
       },
       exit: (exit) => {
-        if (showing.current !== mine) return;
-        showing.current += 1;
         running.current = null;
         setPhase({ kind: 'ended', code: exit, stopped: stopping.current });
       },
     });
-    if (showing.current === mine) running.current = run;
+  };
+  const run = () => {
+    if (usesSudo(code)) setPhase({ kind: 'asking' });
+    else start();
+  };
+  const stop = () => {
+    stopping.current = true;
+    running.current?.stop();
   };
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
@@ -165,6 +206,8 @@ export function ShellBlock({ code, drawn }: { code: string; drawn: ReactNode }) 
     setPassword('');
     setPhase({ kind: 'idle' });
   };
+  const lines = lineCount(shown);
+  const failed = phase.kind === 'ended' && !phase.stopped && phase.code !== 0;
   const status =
     phase.kind === 'running'
       ? t('sessions.command.running')
@@ -175,83 +218,97 @@ export function ShellBlock({ code, drawn }: { code: string; drawn: ReactNode }) 
             ? t('sessions.command.ended')
             : t('sessions.command.exited', { code: phase.code })
         : '';
-  const button = 'rounded px-1 text-faint hover:bg-hover hover:text-ink';
 
   return (
     <div className="my-2 min-w-0">
-      <div className="flex justify-end gap-1 text-[11px] leading-5">
-        <button
-          type="button"
-          className={button}
-          onClick={() => {
-            if (!usesSudo(code)) {
-              start();
-              return;
-            }
-            forget();
-            setPhase({ kind: 'asking' });
-          }}
-        >
-          {t('sessions.command.run')}
-        </button>
-        <button
-          type="button"
-          className={button}
-          onClick={() => {
-            actions.runInTerminal(code);
-          }}
-        >
-          {t('sessions.command.runInTerminal')}
-        </button>
+      <div className="group/block relative [&>pre]:my-0 [&>pre]:pr-14">
+        {drawn}
+        {/* Level with the first line, on the block's own paper, which its text scrolls beneath; shown
+            while the pointer is over the block or the keyboard's focus is on one of them. */}
+        <div className="absolute top-[9px] right-1.5 flex h-lh items-center gap-0.5 rounded paper-well opacity-0 transition-opacity group-hover/block:opacity-100 has-[:focus-visible]:opacity-100 motion-reduce:transition-none">
+          {phase.kind === 'running' ? (
+            <IconButton label={t('sessions.command.stop')} onClick={stop}>
+              <Square className="size-2.5 fill-current" />
+            </IconButton>
+          ) : (
+            <IconButton label={t('sessions.command.run')} onClick={run}>
+              <Play className="size-3 fill-current" />
+            </IconButton>
+          )}
+          <IconButton
+            label={t('sessions.command.runInTerminal')}
+            onClick={() => {
+              actions.runInTerminal(code);
+            }}
+          >
+            <SquareTerminal className="size-3.5" />
+          </IconButton>
+        </div>
       </div>
-      <div className="[&>pre]:mt-0.5">{drawn}</div>
       {phase.kind === 'asking' && (
-        <form onSubmit={submit} className="flex flex-wrap items-center gap-2 text-[11px]">
-          <label className="flex items-center gap-2 text-faint">
-            {t('sessions.command.password')}
-            <input
-              type="password"
-              autoComplete="off"
-              // The field is what the user just asked for, so it takes the keyboard.
-              autoFocus
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') cancel();
-              }}
-              className="w-40 rounded-sm border border-line bg-transparent px-1.5 text-ink"
-            />
-          </label>
-          <button type="submit" className={button} disabled={password === ''}>
-            {t('sessions.command.run')}
-          </button>
-          <button type="button" className={button} onClick={cancel}>
-            {t('sessions.command.cancel')}
-          </button>
+        <form onSubmit={submit} className="mt-1 flex min-w-0 items-center gap-1.5 text-[11.5px]">
+          <Lock className="size-3 shrink-0 text-faint" />
+          <input
+            type="password"
+            aria-label={t('sessions.command.password')}
+            placeholder={t('sessions.command.password')}
+            autoComplete="off"
+            // The field is what the user just asked for, so it takes the keyboard.
+            autoFocus
+            value={password}
+            onChange={(event) => {
+              setPassword(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') cancel();
+            }}
+            className="h-5 w-48 min-w-0 rounded-sm border border-dashed border-line bg-transparent px-1.5 text-ink outline-none placeholder:text-placeholder focus:border-solid"
+          />
+          <IconButton type="submit" label={t('sessions.command.run')} disabled={password === ''}>
+            <CornerDownLeft className="size-3.5" />
+          </IconButton>
+          <IconButton label={t('sessions.command.cancel')} onClick={cancel}>
+            <X className="size-3.5" />
+          </IconButton>
         </form>
       )}
       {(phase.kind === 'running' || phase.kind === 'ended') && (
-        <div className="min-w-0">
-          <p className="flex items-center gap-2 text-faint" aria-live="polite">
-            <span>{status}</span>
-            {phase.kind === 'running' && (
-              <button
-                type="button"
-                className={button}
-                onClick={() => {
-                  stopping.current = true;
-                  running.current?.stop();
-                }}
-              >
-                {t('sessions.command.stop')}
-              </button>
+        <div className="mt-1 min-w-0 text-[11.5px]/[1.6]">
+          <button
+            type="button"
+            aria-expanded={open}
+            {...(open ? { 'aria-controls': outputId } : {})}
+            onClick={() => {
+              setOpen(!open);
+            }}
+            className="flex max-w-full min-w-0 items-center gap-1 rounded-sm text-left text-faint hover:text-ink"
+          >
+            <ChevronRight
+              className={`size-3 shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
+            />
+            <span className="sr-only">{t('sessions.command.output')}</span>
+            <span
+              aria-live="polite"
+              className={`truncate ${
+                phase.kind === 'running'
+                  ? "after:animate-blink after:content-['…'] motion-reduce:after:animate-none"
+                  : failed
+                    ? 'text-del'
+                    : ''
+              }`}
+            >
+              {status}
+            </span>
+            {lines > 0 && (
+              <span className="shrink-0">· {t('sessions.command.lines', { count: lines })}</span>
             )}
-          </p>
-          {shown !== '' && (
-            <pre className="mt-1 max-h-64 overflow-auto break-words whitespace-pre-wrap text-faint">
-              {shown}
+          </button>
+          {open && (
+            <pre
+              id={outputId}
+              className="mt-1 ml-1.5 max-h-64 overflow-auto border-l border-dashed border-line pl-3 text-faint whitespace-pre-wrap wrap-anywhere"
+            >
+              {shown === '' ? t('sessions.command.noOutput') : shown}
             </pre>
           )}
         </div>

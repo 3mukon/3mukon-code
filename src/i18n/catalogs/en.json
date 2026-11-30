@@ -137,7 +137,11 @@
       "stop": "Stop",
       "exited": "Exited with {{code}}",
       "stopped": "Stopped",
-      "ended": "Ended without an exit code"
+      "ended": "Ended without an exit code",
+      "output": "Output",
+      "noOutput": "No output",
+      "lines_one": "{{count}} line",
+      "lines_other": "{{count}} lines"
     },
     "compaction": {
       "manual": "Compacted the conversation",

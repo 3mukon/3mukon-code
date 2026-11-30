@@ -4,6 +4,7 @@ import { initI18n } from '../../i18n/renderer/i18n';
 import { Message } from './message';
 import {
   CommandActionsContext,
+  lineCount,
   plainOutput,
   usesSudo,
   type CommandActions,
@@ -55,79 +56,82 @@ describe('a shell block (ADR-0046)', () => {
     expect(screen.getAllByRole('button', { name: 'Run in Terminal Panel' })).toHaveLength(1);
   });
 
-  it('runs the script, shows its output as plain text as it comes and how it ended, and stops it', () => {
+  it('runs the script and folds its output beneath the block, with how the run stands and how many lines it printed, which opens and folds again', () => {
     const { commands, runs } = withCommands(
       <Message role="agent" text={block('zsh', 'echo hi')} agent="Codex CLI" />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     expect(commands.run).toHaveBeenCalledWith('echo hi', undefined, expect.anything());
-    expect(screen.getByText('Running')).toBeDefined();
+    const line = screen.getByRole('button', { name: /^Output/ });
+    expect(line.getAttribute('aria-expanded')).toBe('false');
+    expect(line.textContent).toContain('Running');
     act(() => {
-      runs[0]?.listener.output('\u001b[32mgreeting-out\u001b[0m\n');
+      runs[0]?.listener.output('\u001b[32mgreeting-out\u001b[0m\nsecond\n');
     });
-    expect(screen.getByText('greeting-out')).toBeDefined();
+    expect(line.textContent).toContain('2 lines');
+    expect(screen.queryByText(/greeting-out/)).toBeNull();
+    fireEvent.click(line);
+    expect(line.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText(/greeting-out/).textContent).toBe('greeting-out\nsecond\n');
+    fireEvent.click(line);
+    expect(screen.queryByText(/greeting-out/)).toBeNull();
+    act(() => {
+      runs[0]?.listener.exit(0);
+    });
+    expect(line.textContent).toContain('Exited with 0');
+  });
+
+  it('turns Run into Stop while a run goes, and back once it ends; running again replaces the output, kept open as left', () => {
+    const { runs } = withCommands(
+      <Message role="agent" text={block('bash', 'sleep 9')} agent="Codex CLI" />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(screen.queryByRole('button', { name: 'Run' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Output/ }));
+    act(() => {
+      runs[0]?.listener.output('earlier-out\n');
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(runs[0]?.stop).toHaveBeenCalled();
     act(() => {
       runs[0]?.listener.exit(null);
     });
-    expect(screen.getByText('Stopped')).toBeDefined();
+    expect(screen.getByRole('button', { name: /^Output/ }).textContent).toContain('Stopped');
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     act(() => {
+      runs[1]?.listener.output('later-out\n');
       runs[1]?.listener.exit(2);
     });
-    expect(screen.getByText('Exited with 2')).toBeDefined();
-    expect(screen.queryByText('greeting-out')).toBeNull();
+    expect(screen.queryByText(/earlier-out/)).toBeNull();
+    expect(screen.getByText(/later-out/)).toBeDefined();
+    expect(screen.getByRole('button', { name: /^Output/ }).textContent).toContain('Exited with 2');
   });
 
-  it('ends a run still going when run again, and shows the new run’s output alone', () => {
-    const { runs } = withCommands(
-      <Message role="agent" text={block('bash', 'sleep 9')} agent="Codex CLI" />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    expect(runs[0]?.stop).toHaveBeenCalled();
-    act(() => {
-      runs[0]?.listener.output('earlier-out\n');
-      runs[0]?.listener.exit(null);
-      runs[1]?.listener.output('later-out\n');
-    });
-    expect(screen.queryByText('earlier-out')).toBeNull();
-    expect(screen.getByText('later-out')).toBeDefined();
-    expect(screen.getByText('Running')).toBeDefined();
-  });
-
-  it('ends a run still going before asking for sudo’s password again, and as the page closes', () => {
+  it('says so where a run printed nothing, and ends a run still going as the page closes', () => {
     const { runs, unmount } = withCommands(
-      <Message role="agent" text={block('bash', 'sudo sleep 9')} agent="Codex CLI" />,
+      <Message role="agent" text={block('bash', 'true')} agent="Codex CLI" />,
     );
-    const runWith = (password: string) => {
-      fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-      fireEvent.change(screen.getByLabelText('Password for sudo'), {
-        target: { value: password },
-      });
-      fireEvent.submit(screen.getByLabelText('Password for sudo'));
-    };
-    runWith('first');
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    expect(runs[0]?.stop).toHaveBeenCalled();
-    fireEvent.keyDown(screen.getByLabelText('Password for sudo'), { key: 'Escape' });
     act(() => {
-      runs[0]?.listener.exit(null);
+      runs[0]?.listener.exit(0);
     });
-    expect(screen.queryByText('Stopped')).toBeNull();
-    runWith('second');
+    fireEvent.click(screen.getByRole('button', { name: /^Output/ }));
+    expect(screen.getByText('No output')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     unmount();
     expect(runs[1]?.stop).toHaveBeenCalled();
   });
 
-  it('asks for sudo’s password first, gives it to the run alone and clears the field, or cancels', () => {
+  it('asks for sudo’s password on a line beneath the block first, gives it to the run alone and clears the field, or cancels', () => {
     const { commands } = withCommands(
       <Message role="agent" text={block('bash', 'sudo softwareupdate -l')} agent="Codex CLI" />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     expect(commands.run).not.toHaveBeenCalled();
     const field = screen.getByLabelText('Password for sudo');
+    expect(screen.getAllByRole('button', { name: 'Run' }).at(-1)?.hasAttribute('disabled')).toBe(
+      true,
+    );
     fireEvent.keyDown(field, { key: 'Escape' });
     expect(screen.queryByLabelText('Password for sudo')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
@@ -164,5 +168,12 @@ describe('the helpers', () => {
       'red\noverend',
     );
     expect(plainOutput('get 10%\rget 50%\r\u001b[Kget 100%\nok\r')).toBe('get 100%\nok');
+  });
+
+  it('count the lines of output, a last one that no newline has ended included', () => {
+    expect(lineCount('')).toBe(0);
+    expect(lineCount('one\n')).toBe(1);
+    expect(lineCount('one\ntwo')).toBe(2);
+    expect(lineCount('one\ntwo\n')).toBe(2);
   });
 });
