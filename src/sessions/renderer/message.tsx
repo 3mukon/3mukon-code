@@ -42,7 +42,7 @@ export function Message({ role, text, images = [], agent, from }: MessageProps) 
     text === '' ? null : markdown ? (
       // In a block of its own, so that its first and last paragraphs keep no outer margin.
       <div className="min-w-0">
-        <Markdown text={text} />
+        <Markdown text={text} runnable={role === 'agent'} />
       </div>
     ) : (
       <p className="break-words whitespace-pre-wrap">{text}</p>

@@ -1,8 +1,9 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Markdown as RenderedMarkdown } from '../../ui/renderer/markdown';
 import type { MessageImage } from '../shared/events';
 import { Thumbnail } from './images';
+import { isShellBlock, ShellBlock } from './shell-block';
 
 // An image the message carries in a data URL.
 const dataImage = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/;
@@ -27,8 +28,25 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
 
 const messageImage = (src: string, alt: string) => <MarkdownImage src={src} alt={alt} />;
 
+// A shell block with Run and Run in Terminal Panel beside it (ADR-0046); any other block as it is.
+const runnableBlock = (block: { code: string; language: string | undefined }, drawn: ReactNode) =>
+  isShellBlock(block.language) ? <ShellBlock code={block.code} drawn={drawn} /> : drawn;
+
 // A message as Markdown, with the ui module's renderer (ADR-0010, ADR-0018), in the activity's small
 // monospaced type; the images it carries show as thumbnails. It is text from the agent or the user.
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  return <RenderedMarkdown text={text} image={messageImage} />;
+// The agent's own messages are runnable: their shell blocks offer to run.
+export const Markdown = memo(function Markdown({
+  text,
+  runnable = false,
+}: {
+  text: string;
+  runnable?: boolean;
+}) {
+  return (
+    <RenderedMarkdown
+      text={text}
+      image={messageImage}
+      {...(runnable ? { codeBlock: runnableBlock } : {})}
+    />
+  );
 });

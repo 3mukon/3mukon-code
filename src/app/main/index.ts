@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron';
@@ -39,6 +40,7 @@ import {
   terminalEnvironment,
   windowTerminalUi,
 } from '../../terminal/main/native';
+import { Runs } from '../../terminal/main/runs';
 import { Terminals } from '../../terminal/main/terminals';
 import { panelTools } from '../../toolset/main/panel-tools';
 import type { AutomationTool } from '../../toolset/main/execution';
@@ -232,6 +234,11 @@ void app
       home: homedir(),
       env: terminalEnvironment(process.env, app.getLocale()),
     });
+    // The scripts the sessions' shell blocks run without a panel, as the terminals' shell would.
+    const runs = new Runs(spawn, {
+      shell: loginShell(),
+      env: terminalEnvironment(process.env, app.getLocale()),
+    });
     const workspaces = new Workspaces(fileStorage(data));
     // The editors' files: those in the workspaces, and those dropped on a window.
     const files = new FileService(() =>
@@ -279,6 +286,7 @@ void app
       filesUi: (window) => windowFilesUi(windowPrompts(window), t),
       settings,
       terminals,
+      runs,
       terminalUi: (window) => windowTerminalUi(windowPrompts(window), t),
       accounts,
       accountsUi: (window) => windowAccountsUi(windowPrompts(window), t),
@@ -292,8 +300,10 @@ void app
       presentations.disconnect();
       terminals.closeAll();
       accounts.close();
+      const runsEnded = runs.closeAll();
       chrome?.close();
       await Promise.allSettled([
+        runsEnded,
         helper.close(),
         sessions.closeAll().finally(async () => {
           await (toolset?.close() ?? Promise.resolve()).finally(() => embedded.browser.close());

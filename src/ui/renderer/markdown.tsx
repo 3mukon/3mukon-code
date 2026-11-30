@@ -2,6 +2,7 @@ import { memo, useMemo, type ReactNode } from 'react';
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
+  type ExtraProps,
   type UrlTransform,
 } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
@@ -29,6 +30,12 @@ export interface MarkdownProps {
   // A document's headings, each a size of its own, as a file shows; otherwise the activity's, at the
   // text's size.
   document?: boolean;
+  // Draws a code block, given its text and the language it names and the block as drawn, such as with
+  // actions beside it; without it, or where it gives the block back, the block shows as it is.
+  codeBlock?: (
+    block: { code: string; language: string | undefined },
+    drawn: ReactNode,
+  ) => ReactNode;
 }
 
 // How each element looks, in the type of whatever holds the text.
@@ -36,6 +43,7 @@ function componentsFor({
   image,
   onLink,
   document = false,
+  codeBlock,
 }: Omit<MarkdownProps, 'text'>): Components {
   const link = (href: string | undefined, children: ReactNode) => (
     <a
@@ -81,11 +89,21 @@ function componentsFor({
         {children}
       </blockquote>
     ),
-    pre: ({ children }) => (
-      <pre className="my-2 overflow-x-auto rounded-md border border-dashed border-line paper-well px-3 py-2">
-        {children}
-      </pre>
-    ),
+    pre: ({ children, node }) => {
+      const drawn = (
+        <pre className="my-2 overflow-x-auto rounded-md border border-dashed border-line paper-well px-3 py-2">
+          {children}
+        </pre>
+      );
+      if (codeBlock === undefined) return drawn;
+      const code = node?.children.find(
+        (child): child is Element => child.type === 'element' && child.tagName === 'code',
+      );
+      return codeBlock(
+        { code: textOf(code).replace(/\n$/, ''), language: languageOf(code) },
+        drawn,
+      );
+    },
     code: ({ children, className }) => (
       <code className={className === undefined ? 'markdown-code' : `markdown-code ${className}`}>
         {children}
@@ -117,6 +135,26 @@ function componentsFor({
   };
 }
 
+// The rendered tree's elements and their children, as react-markdown gives a block's node.
+type Element = NonNullable<ExtraProps['node']>;
+type ElementContent = Element['children'][number];
+
+// The text a node of the rendered tree holds, highlighting's spans and all.
+function textOf(node: ElementContent | Element | undefined): string {
+  if (node === undefined) return '';
+  if (node.type === 'text') return node.value;
+  if (node.type !== 'element') return '';
+  return node.children.map((child) => textOf(child)).join('');
+}
+
+// The language a code element names in its class, as a fence's info string gives it.
+function languageOf(code: Element | undefined): string | undefined {
+  const names = code?.properties.className;
+  const list = Array.isArray(names) ? names : [];
+  const named = list.find((name) => typeof name === 'string' && name.startsWith('language-'));
+  return typeof named === 'string' ? named.slice('language-'.length) : undefined;
+}
+
 // Addresses as react-markdown keeps them, and an image's data URL besides.
 const urlTransform: UrlTransform = (url, key, node) =>
   key === 'src' && node.tagName === 'img' && dataImage.test(url) ? url : defaultUrlTransform(url);
@@ -132,15 +170,22 @@ const highlight = { detect: false, plainText: ['text', 'txt', 'plain', 'plaintex
 // footnotes, math in any of the delimiters models write (withMathDelimiters), and highlighted code.
 // Raw HTML in it is left out rather than rendered, and unsafe link addresses are dropped; a web link
 // opens in the default browser, as the app's other links do.
-export const Markdown = memo(function Markdown({ text, image, onLink, document }: MarkdownProps) {
+export const Markdown = memo(function Markdown({
+  text,
+  image,
+  onLink,
+  document,
+  codeBlock,
+}: MarkdownProps) {
   const components = useMemo(
     () =>
       componentsFor({
         ...(image === undefined ? {} : { image }),
         ...(onLink === undefined ? {} : { onLink }),
         ...(document === undefined ? {} : { document }),
+        ...(codeBlock === undefined ? {} : { codeBlock }),
       }),
-    [image, onLink, document],
+    [image, onLink, document, codeBlock],
   );
   return (
     <ReactMarkdown

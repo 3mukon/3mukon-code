@@ -303,6 +303,19 @@ export function createBridge(
       confirmClose: (id) => invoke(channels.terminal.confirmClose, id) as Promise<boolean>,
       close: (id) => invoke(channels.terminal.close, id) as Promise<void>,
       openLink: (url) => invoke(channels.terminal.openLink, url) as Promise<void>,
+      run: (cwd, script, password) =>
+        invoke(channels.terminal.run, cwd, script, password ?? null) as Promise<string>,
+      stopRun: (id) => invoke(channels.terminal.stopRun, id) as Promise<void>,
+      onRunOutput: (listener) =>
+        subscribe(channels.terminal.runOutput, (value) => {
+          const { id, data } = value as { id: string; data: string };
+          listener(id, data);
+        }),
+      onRunExit: (listener) =>
+        subscribe(channels.terminal.runExit, (value) => {
+          const { id, code } = value as { id: string; code: number | null };
+          listener(id, code);
+        }),
     },
     accounts: {
       list: () => invoke(channels.accounts.list) as Promise<AccountsList>,

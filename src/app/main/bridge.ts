@@ -21,10 +21,11 @@ import { MAX_IMAGE_BASE64, MAX_IMAGES, SENDABLE_IMAGE_TYPES } from '../../sessio
 import type { Settings } from '../../settings/main/settings';
 import type { AppSettings } from '../../settings/shared/settings';
 import type { TerminalUi } from '../../terminal/main/native';
+import type { RunViewer, Runs } from '../../terminal/main/runs';
 import type { TerminalViewer, Terminals } from '../../terminal/main/terminals';
 import type { AutomationBridge } from '../../toolset/shared/automation';
 import type { UserSetup } from './user-setup';
-import { MAX_COLUMNS, MAX_ROWS } from '../../terminal/shared/terminal';
+import { MAX_COLUMNS, MAX_ROWS, RUN_LIMITS } from '../../terminal/shared/terminal';
 import type { Workspaces, WorkspacesUi } from '../../workspaces/main/workspaces';
 import { channels } from '../shared/bridge';
 import { isAppPage, isWebUrl } from './links';
@@ -63,6 +64,8 @@ interface BridgeServices {
   // The terminals the windows open, and the question they ask, in the window that asked.
   terminals: Terminals;
   terminalUi: (window: BrowserWindow) => TerminalUi;
+  // The scripts the sessions' shell blocks run without a panel (ADR-0046).
+  runs: Runs;
   // The providers' sign-ins and usage limits, and the question they ask, in the window that asked.
   accounts: Accounts;
   accountsUi: (window: BrowserWindow) => AccountsUi;
@@ -255,6 +258,7 @@ export function serveBridge({
   settings,
   terminals,
   terminalUi,
+  runs,
   accounts,
   accountsUi,
   page,
@@ -669,6 +673,7 @@ export function serveBridge({
       const id = contents.id;
       const end = () => {
         terminals.closeViewer(id);
+        runs.closeViewer(id);
         accounts.setShown(id, false);
       };
       contents.once('destroyed', () => {
@@ -703,6 +708,29 @@ export function serveBridge({
   });
   handle(channels.terminal.openLink, z.tuple([url]), async (_window, link) => {
     if (isWebUrl(link)) await shell.openExternal(link);
+  });
+  // A run prints to the window that started it alone, as its terminals do, and ends with it; its
+  // password reaches the run's standard input and nothing else (ADR-0046).
+  handle(
+    channels.terminal.run,
+    z.tuple([
+      path.startsWith('/'),
+      z.string().min(1).max(RUN_LIMITS.scriptCharacters),
+      z.string().min(1).max(RUN_LIMITS.passwordCharacters).nullable(),
+    ]),
+    async (window, cwd, script, password) => {
+      if (!(await isFolder(cwd))) throw new Error('A run works in a folder.');
+      const viewer = viewerOf(window);
+      return runs.start(
+        runViewer(window.webContents, viewer.id),
+        cwd,
+        script,
+        password ?? undefined,
+      );
+    },
+  );
+  handle(channels.terminal.stopRun, z.tuple([id]), (window, run) => {
+    runs.stop(runViewer(window.webContents, viewerOf(window).id), run);
   });
   handle(channels.accounts.list, z.tuple([]), () => accounts.list());
   handle(channels.accounts.setShown, z.tuple([z.boolean()]), (window, shown) => {
@@ -763,6 +791,19 @@ function windowViewer(contents: WebContents): TerminalViewer {
     },
     exit(terminal, code) {
       if (!contents.isDestroyed()) contents.send(channels.terminal.exit, { id: terminal, code });
+    },
+  };
+}
+
+// The window a run prints to, while it is there.
+function runViewer(contents: WebContents, viewerId: number): RunViewer {
+  return {
+    id: viewerId,
+    output(run, data) {
+      if (!contents.isDestroyed()) contents.send(channels.terminal.runOutput, { id: run, data });
+    },
+    exit(run, code) {
+      if (!contents.isDestroyed()) contents.send(channels.terminal.runExit, { id: run, code });
     },
   };
 }

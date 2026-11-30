@@ -158,6 +158,10 @@ export const channels = {
     confirmClose: 'terminal:confirm-close',
     close: 'terminal:close',
     openLink: 'terminal:open-link',
+    run: 'terminal:run',
+    stopRun: 'terminal:stop-run',
+    runOutput: 'terminal:run-output',
+    runExit: 'terminal:run-exit',
   },
   accounts: {
     list: 'accounts:list',

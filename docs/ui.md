@@ -28,7 +28,7 @@ Each panel is a pane with a header, which can lie in the title bar, holding its 
 | Panel | Shows | Module |
 |---|---|---|
 | Session page | A new session's settings and composer; once its first message is sent, the session itself | DOC-mod-sessions |
-| Session | A session's activity, its approvals and questions in place, the notices of new messages from other sessions as the app's, its settings and composer; a child's first message, its task, named as its parent's (ADR-0036) | DOC-mod-sessions, DOC-mod-approvals |
+| Session | A session's activity, its approvals and questions in place, the notices of new messages from other sessions as the app's, the agent's shell blocks with Run and Run in Terminal Panel (ADR-0046), its settings and composer; a child's first message, its task, named as its parent's (ADR-0036) | DOC-mod-sessions, DOC-mod-approvals |
 | File | A file rendered in its format, or its raw text in the editor, with a toggle between them at the header's end (ADR-0011, ADR-0018) | DOC-mod-files |
 | Terminal | The user's login shell in a folder, or a provider's sign-in command (ADR-0015, ADR-0016) | DOC-mod-terminal |
 | Archived sessions | The archived sessions, searchable, each unarchived or removed from its row | DOC-mod-sessions |

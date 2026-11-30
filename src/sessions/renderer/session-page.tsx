@@ -19,6 +19,7 @@ import {
   type RenderToolExtra,
 } from './timeline';
 import { takesSandboxLevel } from '../shared/levels';
+import { CommandActionsContext, type CommandActions } from './shell-block';
 import { TimelineActionsContext, timelineActions } from './timeline-actions';
 import { rememberChoice, useOffers, useProviders, useRemembered } from './use-offers';
 import { useSession } from './use-session';
@@ -105,6 +106,9 @@ interface SessionPageProps {
   // For a child session, its parent's title, which names the sender of its first message
   // (ADR-0036).
   parentTitle?: string;
+  // What the agent's shell blocks do (ADR-0046): run in the session's folder, or in a terminal panel
+  // beside the session's; without it, they offer neither.
+  commands?: CommandActions;
 }
 
 // A session page. Before its first message it chooses the provider, gateway, model, reasoning effort,
@@ -137,6 +141,7 @@ export function SessionPage({
   hostRequests,
   accounts,
   parentTitle,
+  commands,
 }: SessionPageProps) {
   const { t } = useTranslation();
   const state = useSession(bridge, sessionId);
@@ -547,113 +552,117 @@ export function SessionPage({
 
   return (
     <TimelineActionsContext value={actions}>
-      <div className="grid h-full min-h-0 grid-cols-1 grid-rows-[1fr_auto]">
-        {/* Positioned, so that text for VoiceOver alone, taken out of the flow, stays inside the scroll
+      <CommandActionsContext value={commands}>
+        <div className="grid h-full min-h-0 grid-cols-1 grid-rows-[1fr_auto]">
+          {/* Positioned, so that text for VoiceOver alone, taken out of the flow, stays inside the scroll
           area instead of lengthening the window's page. */}
-        <section
-          ref={scroller}
-          aria-label={t('sessions.page.activity')}
-          onScroll={(event) => {
-            const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
-            following.current = scrollHeight - scrollTop - clientHeight < 32;
-          }}
-          className="relative min-h-0 overflow-y-auto px-5 pt-2 pb-5 font-mono text-[12.5px]/[1.75] text-muted"
-        >
-          <div ref={activity}>
-            {(accounts?.signedOut(provider) === true ||
-              accounts?.notInstalled(provider) === true ||
-              accounts?.downloading(provider) === true) &&
-              accounts.signIn(provider)}
-            {/* Said only once the history has taken a while, so that one read quickly, or ahead,
+          <section
+            ref={scroller}
+            aria-label={t('sessions.page.activity')}
+            onScroll={(event) => {
+              const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+              following.current = scrollHeight - scrollTop - clientHeight < 32;
+            }}
+            className="relative min-h-0 overflow-y-auto px-5 pt-2 pb-5 font-mono text-[12.5px]/[1.75] text-muted"
+          >
+            <div ref={activity}>
+              {(accounts?.signedOut(provider) === true ||
+                accounts?.notInstalled(provider) === true ||
+                accounts?.downloading(provider) === true) &&
+                accounts.signIn(provider)}
+              {/* Said only once the history has taken a while, so that one read quickly, or ahead,
                 shows at once in its place. */}
-            {closed && state.loadingHistory && (
-              <p className="my-3 animate-appear text-faint">{t('sessions.page.loadingHistory')}</p>
-            )}
-            {closed && state.historyFailed && (
-              <p className="my-3 text-del">{t('sessions.page.historyFailed')}</p>
-            )}
-            <Timeline
-              state={state}
-              from={rendered.from}
-              agent={providerName}
-              {...(parentTitle === undefined ? {} : { firstFrom: parentTitle })}
-              {...(pending === null ? {} : { pending })}
-              {...(renderRequest === undefined ? {} : { renderRequest })}
-              {...(renderToolExtra === undefined ? {} : { renderToolExtra })}
-              {...(renderToolCall === undefined ? {} : { renderToolCall })}
-              {...(hostRequests === undefined ? {} : { hostRequests })}
-            />
-            {startFailed && <p className="my-3 text-del">{t('sessions.page.startFailed')}</p>}
-            {resumeFailed && <p className="my-3 text-del">{t('sessions.page.resumeFailed')}</p>}
-          </div>
-        </section>
-        {/* The composer, on which images can be dropped, marked while they are dragged over it. */}
-        <div
-          {...attachments.dropZone}
-          className={`mx-5 mb-3 rounded-md ${attachments.dropping ? 'outline-2 outline-offset-2 outline-accent outline-dashed' : ''}`}
-        >
-          {aboveComposer}
-          {/* The divider above the composer, with the provider's notice of its usage limits and the
+              {closed && state.loadingHistory && (
+                <p className="my-3 animate-appear text-faint">
+                  {t('sessions.page.loadingHistory')}
+                </p>
+              )}
+              {closed && state.historyFailed && (
+                <p className="my-3 text-del">{t('sessions.page.historyFailed')}</p>
+              )}
+              <Timeline
+                state={state}
+                from={rendered.from}
+                agent={providerName}
+                {...(parentTitle === undefined ? {} : { firstFrom: parentTitle })}
+                {...(pending === null ? {} : { pending })}
+                {...(renderRequest === undefined ? {} : { renderRequest })}
+                {...(renderToolExtra === undefined ? {} : { renderToolExtra })}
+                {...(renderToolCall === undefined ? {} : { renderToolCall })}
+                {...(hostRequests === undefined ? {} : { hostRequests })}
+              />
+              {startFailed && <p className="my-3 text-del">{t('sessions.page.startFailed')}</p>}
+              {resumeFailed && <p className="my-3 text-del">{t('sessions.page.resumeFailed')}</p>}
+            </div>
+          </section>
+          {/* The composer, on which images can be dropped, marked while they are dragged over it. */}
+          <div
+            {...attachments.dropZone}
+            className={`mx-5 mb-3 rounded-md ${attachments.dropping ? 'outline-2 outline-offset-2 outline-accent outline-dashed' : ''}`}
+          >
+            {aboveComposer}
+            {/* The divider above the composer, with the provider's notice of its usage limits and the
               context in use near its end. */}
-          <div className="flex h-4 items-center gap-2">
-            <div className="h-px min-w-0 flex-1 bg-line" />
-            {notice}
-            {state?.context !== undefined && <ContextUsage {...state.context} />}
-            {(state?.context !== undefined || notice !== null) && (
-              <div className="h-px w-3 shrink-0 bg-line" />
+            <div className="flex h-4 items-center gap-2">
+              <div className="h-px min-w-0 flex-1 bg-line" />
+              {notice}
+              {state?.context !== undefined && <ContextUsage {...state.context} />}
+              {(state?.context !== undefined || notice !== null) && (
+                <div className="h-px w-3 shrink-0 bg-line" />
+              )}
+            </div>
+            {attachments.attached.length > 0 && (
+              <Attachments attached={attachments.attached} onRemove={attachments.remove} />
             )}
-          </div>
-          {attachments.attached.length > 0 && (
-            <Attachments attached={attachments.attached} onRemove={attachments.remove} />
-          )}
-          {attachments.notice !== null && (
-            <p role="status" className="mt-1 text-[11px] text-del">
-              {attachments.notice}
-            </p>
-          )}
-          <div className="mt-1 flex items-end gap-2">
-            <textarea
-              aria-label={placeholder}
-              placeholder={placeholder}
-              value={draft}
-              rows={1}
-              onChange={(event) => {
-                if (sessionId === null && kept === null) setKept(automatic);
-                setDraft(event.target.value);
-              }}
-              onPaste={attachments.onPaste}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing)
-                  return;
-                event.preventDefault();
-                send();
-              }}
-              className="max-h-40 min-w-0 flex-1 resize-none bg-transparent font-mono text-[12.5px]/[1.75] text-ink outline-none [field-sizing:content] placeholder:text-placeholder"
-            />
-            {sessionId !== null && state?.turnRunning === true && (
-              <button
-                type="button"
-                onClick={() => {
-                  bridge.interrupt(sessionId).catch(report);
+            {attachments.notice !== null && (
+              <p role="status" className="mt-1 text-[11px] text-del">
+                {attachments.notice}
+              </p>
+            )}
+            <div className="mt-1 flex items-end gap-2">
+              <textarea
+                aria-label={placeholder}
+                placeholder={placeholder}
+                value={draft}
+                rows={1}
+                onChange={(event) => {
+                  if (sessionId === null && kept === null) setKept(automatic);
+                  setDraft(event.target.value);
                 }}
-                className="shrink-0 rounded-md px-2 text-[11px] text-faint hover:bg-hover hover:text-ink"
-              >
-                {t('sessions.page.stop')}
-              </button>
-            )}
-          </div>
-          {/* The settings of a session the page shows, but has not started, are not known until its
+                onPaste={attachments.onPaste}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing)
+                    return;
+                  event.preventDefault();
+                  send();
+                }}
+                className="max-h-40 min-w-0 flex-1 resize-none bg-transparent font-mono text-[12.5px]/[1.75] text-ink outline-none [field-sizing:content] placeholder:text-placeholder"
+              />
+              {sessionId !== null && state?.turnRunning === true && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    bridge.interrupt(sessionId).catch(report);
+                  }}
+                  className="shrink-0 rounded-md px-2 text-[11px] text-faint hover:bg-hover hover:text-ink"
+                >
+                  {t('sessions.page.stop')}
+                </button>
+              )}
+            </div>
+            {/* The settings of a session the page shows, but has not started, are not known until its
               state comes, and show nothing until then rather than the defaults they would change
               from. */}
-          <div
-            className={
-              sessionId !== null && state === null && starting === null ? 'invisible' : undefined
-            }
-          >
-            <SessionSettings settings={choosers} />
+            <div
+              className={
+                sessionId !== null && state === null && starting === null ? 'invisible' : undefined
+              }
+            >
+              <SessionSettings settings={choosers} />
+            </div>
           </div>
         </div>
-      </div>
+      </CommandActionsContext>
     </TimelineActionsContext>
   );
 }

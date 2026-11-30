@@ -58,6 +58,10 @@ function connection() {
     confirmClose: () => Promise.resolve(true),
     close: () => Promise.resolve(),
     openLink: () => Promise.resolve(),
+    run: () => Promise.resolve('r1'),
+    stopRun: () => Promise.resolve(),
+    onRunOutput: () => () => undefined,
+    onRunExit: () => () => undefined,
   };
   return {
     bridge,

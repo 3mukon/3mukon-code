@@ -32,4 +32,17 @@ export interface TerminalBridge {
   close(id: string): Promise<void>;
   // Opens a web link from a terminal in the browser.
   openLink(url: string): Promise<void>;
+  // Runs a script without a panel, in the folder, with sudo's password where given (ADR-0046), and
+  // resolves with the run's id; what it prints and how it ends come through the listeners below.
+  run(cwd: string, script: string, password?: string): Promise<string>;
+  // Ends a run and what it started.
+  stopRun(id: string): Promise<void>;
+  // Calls the listener with what each of the window's runs prints.
+  onRunOutput(listener: (id: string, data: string) => void): () => void;
+  // Calls the listener as a run ends: with its exit code, or null where a signal ended it or it could
+  // not start.
+  onRunExit(listener: (id: string, code: number | null) => void): () => void;
 }
+
+// The most a run's script and password may hold, so that a page cannot send more.
+export const RUN_LIMITS = { scriptCharacters: 64 * 1024, passwordCharacters: 1024 };

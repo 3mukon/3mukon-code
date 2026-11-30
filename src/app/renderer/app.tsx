@@ -67,6 +67,7 @@ import { deliveryOn, sharingTag, sharingWords } from '../../sessions/renderer/au
 import { GrantsLine } from '../../sessions/renderer/automation-grants';
 import { AutomationLine } from '../../sessions/renderer/automation-line';
 import { SessionPage, type AccountViews } from '../../sessions/renderer/session-page';
+import type { CommandActions } from '../../sessions/renderer/shell-block';
 import { SessionsSection } from '../../sessions/renderer/sessions-section';
 import { statusDots, type RenderToolCall } from '../../sessions/renderer/timeline';
 import { preloadOffers } from '../../sessions/renderer/use-offers';
@@ -74,6 +75,7 @@ import { useSessions } from '../../sessions/renderer/use-sessions';
 import { SettingsPanel } from '../../settings/renderer/settings-panel';
 import { useSettings } from '../../settings/renderer/use-settings';
 import { TerminalPanel } from '../../terminal/renderer/terminal-panel';
+import { RunsClient } from '../../terminal/renderer/runs';
 import { TerminalViews } from '../../terminal/renderer/terminal-views';
 import { Gear, PanelLeft } from '../../ui/renderer/icons';
 import { WindowButtonsHole } from '../../ui/renderer/pane';
@@ -143,6 +145,36 @@ export function App({ bridge }: { bridge: Bridge }) {
     () => new TerminalViews(bridge.terminal, (code) => i18n.t('terminal.exited', { code })),
   );
   useEffect(() => terminalViews.connect(), [terminalViews]);
+  // The runs the sessions' shell blocks start without a panel (ADR-0046).
+  const [runs] = useState(() => new RunsClient(bridge.terminal));
+  useEffect(() => runs.connect(), [runs]);
+  // What a session panel's shell blocks do, for its folder, kept for each panel and folder so that its
+  // activity does not draw again for want of it: run there, or open a terminal panel on the session's
+  // right, in its folder, and type the script there as the user would, each line with Return.
+  const commandsCache = useRef(new Map<string, CommandActions>());
+  const commandsFor = (folder: string, panelId: string): CommandActions => {
+    const key = `${panelId}\u0000${folder}`;
+    const kept = commandsCache.current.get(key);
+    if (kept !== undefined) return kept;
+    const made: CommandActions = {
+      run: (script, password, listener) => runs.start(folder, script, password, listener),
+      runInTerminal: (script) => {
+        bridge.terminal
+          .open(folder)
+          .then((terminal) => {
+            panels.open([{ kind: 'terminal', id: terminal.id, cwd: terminal.cwd }], {
+              kind: 'beside',
+              panelId,
+              side: 'right',
+            });
+            return bridge.terminal.write(terminal.id, `${script.replace(/\r?\n/g, '\r')}\r`);
+          })
+          .catch(reportTerminal);
+      },
+    };
+    commandsCache.current.set(key, made);
+    return made;
+  };
   const area = useRef<PanelAreaHandle>(null);
   // The file editors, whose rendered Markdown opens the files it links to in panels.
   const fileEditors = useFileEditors(bridge.files, {
@@ -820,6 +852,7 @@ export function App({ bridge }: { bridge: Bridge }) {
           {...(summary === undefined ? {} : { summary })}
           {...(summary?.parent === undefined ? {} : { parentTitle: sessionName(summary.parent) })}
           accounts={accountViews}
+          commands={commandsFor(content.folder, panel.id)}
           {...(sessionId === null
             ? {}
             : {

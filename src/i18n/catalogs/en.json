@@ -128,6 +128,17 @@
       "notSignedIn": "{{provider}} (not signed in)",
       "notInstalled": "{{provider}} (not installed)"
     },
+    "command": {
+      "run": "Run",
+      "runInTerminal": "Run in Terminal Panel",
+      "password": "Password for sudo",
+      "cancel": "Cancel",
+      "running": "Running",
+      "stop": "Stop",
+      "exited": "Exited with {{code}}",
+      "stopped": "Stopped",
+      "ended": "Ended without an exit code"
+    },
     "compaction": {
       "manual": "Compacted the conversation",
       "auto": "Compacted the conversation automatically"

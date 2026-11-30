@@ -81,3 +81,21 @@ describe('Markdown', () => {
     expect(screen.getByRole('heading').tagName).toBe('H1');
   });
 });
+
+describe('a code block drawn by the caller', () => {
+  it('gives the block’s text and language, highlighted or not, with the block as drawn', () => {
+    const codeBlock = vi.fn(
+      (block: { code: string; language: string | undefined }, drawn: React.ReactNode) => (
+        <div data-testid={`block-${block.language ?? 'none'}`}>{drawn}</div>
+      ),
+    );
+    render(
+      <Markdown text={'```bash\nls -la | wc -l\n```\n\n```\nplain\n```'} codeBlock={codeBlock} />,
+    );
+    expect(codeBlock.mock.calls.map(([block]) => block)).toEqual([
+      { code: 'ls -la | wc -l', language: 'bash' },
+      { code: 'plain', language: undefined },
+    ]);
+    expect(screen.getByTestId('block-bash').textContent).toContain('ls -la | wc -l');
+  });
+});
