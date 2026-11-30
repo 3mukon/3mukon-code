@@ -858,7 +858,7 @@ describe('App', () => {
     expect(within(panel).queryByText(/choose the tab/i)).toBeNull();
   });
 
-  it('asks for an operation’s approval at the end of the activity, lists the grants above the composer and ends them, and keeps the answered approval before its call', async () => {
+  it('asks for an operation’s approval at the end of the activity, lists the grants above the composer and ends them, and keeps the answered approval under its call, where it waited', async () => {
     const bridge = fakeBridge({ workspaces: [], selectedId: null }, [
       {
         id: 's1',
@@ -1014,7 +1014,7 @@ describe('App', () => {
 
     const answered = within(panel).getByText('Allowed for this session');
     const call = within(panel).getByText('Opened');
-    expect(answered.compareDocumentPosition(call) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(call.compareDocumentPosition(answered) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const line = answered.closest('p');
     if (line === null) throw new Error('The answered approval has no line.');
     fireEvent.click(

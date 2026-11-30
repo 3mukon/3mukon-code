@@ -514,10 +514,16 @@ export function App({ bridge }: { bridge: Bridge }) {
           : undefined;
       }
       const detail = record.outcome?.status === 'refused' ? record.outcome.detail : undefined;
-      // The approval the call asked for, once answered.
+      // The approval the call asked for, once answered, under the call, where it showed while it
+      // waited: after the call's entry, at the activity's end.
       const approval = record.approval?.answer ? record.approval : null;
       return (
         <>
+          <AutomationCall
+            record={record}
+            loadFrames={() => callFrames(sessionId, record.callId)}
+            {...(detail?.kind === 'setup' ? { notice: setupNotice(detail.requirement) } : {})}
+          />
           {approval !== null && (
             <AnsweredHostApproval
               approval={approval}
@@ -528,11 +534,6 @@ export function App({ bridge }: { bridge: Bridge }) {
                 : { onEnd: endGrant(sessionId, approval.grantId) })}
             />
           )}
-          <AutomationCall
-            record={record}
-            loadFrames={() => callFrames(sessionId, record.callId)}
-            {...(detail?.kind === 'setup' ? { notice: setupNotice(detail.requirement) } : {})}
-          />
         </>
       );
     };
