@@ -756,6 +756,33 @@ describe('SessionHost titles', () => {
     );
     expect(later.list().sessions[0]?.title).toBe('Fix the build');
   });
+
+  it('starts a session of an earlier run from the title its provider gave, which stands as it resumes though the provider says it no more, writing none', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const at = { now: 1_000 };
+    vi.setSystemTime(at.now);
+    const claude = titled();
+    const named = { title: 'Snippets and scripts', providerTitle: 'Snippets and scripts' };
+    const { records, saved } = memoryRecords([kept(named)]);
+    const host = new SessionHost([claude.provider], records);
+    expect(host.list().sessions[0]?.title).toBe('Snippets and scripts');
+    // The history it reads holds the first message, 'Fix the build', and no title.
+    await host.resume('kept', keptSettings);
+    expect(host.list().sessions[0]?.title).toBe('Snippets and scripts');
+    const emit = claude.listeners[0];
+    if (emit === undefined) throw new Error('no session');
+    for (let turns = 0; turns < 3; turns += 1) turn(emit, 1_000, at);
+    await settleTitle();
+    expect(claude.writeTitle).not.toHaveBeenCalled();
+    expect(saved.at(-1)?.[0]).toMatchObject(named);
+    // One the provider gives later, as one the user gives in its own tools, stands in its place.
+    emit({ type: 'title', title: 'Renamed in Claude Code' });
+    expect(host.list().sessions[0]?.title).toBe('Renamed in Claude Code');
+    expect(saved.at(-1)?.[0]).toMatchObject({
+      title: 'Renamed in Claude Code',
+      providerTitle: 'Renamed in Claude Code',
+    });
+  });
 });
 
 describe('SessionHost coordination', () => {
@@ -1300,13 +1327,19 @@ describe('SessionHost history', () => {
     emit({ type: 'context', used: 25_000, size: 200_000 });
     const titled = { ...started, title: 'Fix the build' };
     const switched = { ...titled, activeAt: 6_000, model: null, effort: null };
-    const ended = { ...switched, mode: 'auto' as const, title: 'Build fixes', activeAt: 7_000 };
+    const ended = {
+      ...switched,
+      mode: 'auto' as const,
+      title: 'Build fixes',
+      providerTitle: 'Build fixes',
+      activeAt: 7_000,
+    };
     expect(saved.slice(1)).toEqual([
       [titled],
       [{ ...titled, activeAt: 6_000 }],
       [switched],
       [{ ...switched, mode: 'auto' }],
-      [{ ...switched, mode: 'auto', title: 'Build fixes' }],
+      [{ ...switched, mode: 'auto', title: 'Build fixes', providerTitle: 'Build fixes' }],
       [ended],
       [{ ...ended, context: { used: 25_000, size: 200_000 } }],
     ]);

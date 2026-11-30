@@ -1395,9 +1395,9 @@ export class SessionHost {
   }
 
   // Keeps what a later run needs to list the session, show its history and resume it as it is now,
-  // once the provider has started it: its title as the list shows it, its latest activity, whether it
-  // is archived, how much of its context window it took when the provider last said, and the settings
-  // it has, saved when they change.
+  // once the provider has started it: its title as the list shows it, the title the app wrote and the
+  // one its provider gave, its latest activity, whether it is archived, how much of its context
+  // window it took when the provider last said, and the settings it has, saved when they change.
   private keep(hosted: Hosted): void {
     const { sessionId, state, chosen } = hosted;
     if (sessionId === undefined) return;
@@ -1411,6 +1411,7 @@ export class SessionHost {
       cwd: hosted.cwd,
       ...(title === undefined ? {} : { title }),
       ...(hosted.titled === undefined ? {} : { titled: hosted.titled }),
+      ...(state.title === undefined ? {} : { providerTitle: state.title }),
       ...(hosted.parent === undefined ? {} : { parent: hosted.parent }),
       activeAt: hosted.activeAt,
       ...(hosted.archived ? { archived: true } : {}),
@@ -1525,9 +1526,9 @@ function withinTime<Value>(promise: Promise<Value>, ms: number, message: string)
   });
 }
 
-// A session of an earlier run, not running, with the settings it last had and the context it last
-// took, which only the provider's process counts. Its history is read from its provider when it is
-// first shown.
+// A session of an earlier run, not running, with the settings it last had, the context it last took,
+// which only the provider's process counts, and the titles it had. Its history is read from its
+// provider when it is first shown.
 function pastSession(record: SessionRecord): Hosted {
   const { mode, gateway, model, effort, sandbox, context } = record;
   return {
@@ -1544,6 +1545,9 @@ function pastSession(record: SessionRecord): Hosted {
     titleAsked: 0,
     state: {
       ...initialSessionState(true),
+      // The title its provider gave it stands until the provider gives another, since one may not
+      // say it again as the session resumes (ADR-0037).
+      ...(record.providerTitle === undefined ? {} : { title: record.providerTitle }),
       closed: true,
       mode,
       gateway,
