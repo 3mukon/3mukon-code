@@ -160,14 +160,13 @@ export function App({ bridge }: { bridge: Bridge }) {
       run: (script, password, listener) => runs.start(folder, script, password, listener),
       runInTerminal: (script) => {
         bridge.terminal
-          .open(folder)
+          .open(folder, script)
           .then((terminal) => {
             panels.open([{ kind: 'terminal', id: terminal.id, cwd: terminal.cwd }], {
               kind: 'beside',
               panelId,
               side: 'right',
             });
-            return bridge.terminal.write(terminal.id, `${script.replace(/\r?\n/g, '\r')}\r`);
           })
           .catch(reportTerminal);
       },

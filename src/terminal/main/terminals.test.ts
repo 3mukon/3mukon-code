@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Terminals, type Pty, type PtyOptions, type TerminalViewer } from './terminals';
 
-// Pseudo-terminals the test drives: what started where, what was written and sized, and what is in
-// the foreground.
+// Pseudo-terminals the test drives: what started where, what was written and sized, what is in the
+// foreground, and whether its program edits its own line.
 function ptys() {
   const started: {
     file: string;
@@ -13,6 +13,7 @@ function ptys() {
       written: string[];
       sizes: [number, number][];
       killed: boolean;
+      edits: boolean;
     };
     print: (data: string) => void;
     end: (code: number) => void;
@@ -25,6 +26,7 @@ function ptys() {
       written: [] as string[],
       sizes: [] as [number, number][],
       killed: false,
+      edits: false,
       get process() {
         return pty.foreground;
       },
@@ -42,6 +44,9 @@ function ptys() {
       },
       kill() {
         pty.killed = true;
+      },
+      editing() {
+        return Promise.resolve(pty.edits);
       },
     };
     started.push({
@@ -153,6 +158,32 @@ describe('Terminals', () => {
     started[1]?.end(1);
     expect(await ended).toBe(1);
     expect(terminals.busy(window, login.id)).toBeNull();
+  });
+
+  it('types a script into the shell once it edits its own line, a line per Return, after three seconds where it never does, and not once the terminal has closed (ADR-0046)', async () => {
+    vi.useFakeTimers();
+    const { spawn, started } = ptys();
+    const terminals = new Terminals(spawn, options);
+    const window = viewer(1);
+    const opened = (script: string) => {
+      const terminal = terminals.open(window, '/work', undefined, script);
+      terminals.resize(window, terminal.id, 80, 24);
+      return terminal;
+    };
+    opened('cd src\nls');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(started[0]?.pty.written).toEqual([]);
+    if (started[0] !== undefined) started[0].pty.edits = true;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(started[0]?.pty.written).toEqual(['cd src\rls\r']);
+    opened('pwd');
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(started[1]?.pty.written).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(started[1]?.pty.written).toEqual(['pwd\r']);
+    terminals.close(window, opened('pwd').id);
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(started[2]?.pty.written).toEqual([]);
   });
 
   it('ends a terminal as it closes, as its window goes, and every one as the app quits', () => {

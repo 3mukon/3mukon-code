@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { userInfo } from 'node:os';
 import { spawn } from 'node-pty';
 import type { Translate } from '../../i18n/main/i18n';
@@ -27,6 +28,18 @@ export const spawnPty: SpawnPty = (file, args, { cwd, columns, rows, env }) => {
     },
     kill() {
       pty.kill();
+    },
+    editing() {
+      // node-pty names the terminal's device, though its types leave the name out.
+      const device: unknown = Reflect.get(pty, 'ptsName');
+      if (typeof device !== 'string') return Promise.resolve(false);
+      return new Promise((resolve) => {
+        execFile('/bin/stty', ['-f', device, '-a'], { timeout: 1_000 }, (error, stdout) => {
+          // Its local modes, the first of whose lines holds the two that matter.
+          const modes = /lflags:([^\n]*)/.exec(stdout)?.[1]?.trim().split(/\s+/) ?? [];
+          resolve(error === null && modes.includes('-icanon') && modes.includes('-echo'));
+        });
+      });
     },
   };
 };

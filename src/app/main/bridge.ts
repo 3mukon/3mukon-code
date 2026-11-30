@@ -684,8 +684,19 @@ export function serveBridge({
     }
     return viewer;
   };
-  handle(channels.terminal.open, z.tuple([path.startsWith('/').nullable()]), async (window, cwd) =>
-    terminals.open(viewerOf(window), cwd !== null && (await isFolder(cwd)) ? cwd : null),
+  handle(
+    channels.terminal.open,
+    z.tuple([
+      path.startsWith('/').nullable(),
+      z.string().min(1).max(RUN_LIMITS.scriptCharacters).nullable(),
+    ]),
+    async (window, cwd, script) =>
+      terminals.open(
+        viewerOf(window),
+        cwd !== null && (await isFolder(cwd)) ? cwd : null,
+        undefined,
+        script ?? undefined,
+      ),
   );
   handle(channels.terminal.write, z.tuple([id, typed]), (window, terminal, data) => {
     terminals.write(viewerOf(window), terminal, data);

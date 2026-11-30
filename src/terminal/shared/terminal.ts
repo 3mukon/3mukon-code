@@ -15,7 +15,9 @@ export const MAX_ROWS = 500;
 // (ADR-0016).
 export interface TerminalBridge {
   // Starts the user's login shell in a terminal in the folder, or in the home folder when it is null.
-  open(cwd: string | null): Promise<TerminalInfo>;
+  // Given a script, the shell has it typed once it reads a command, each line ended with Return, as
+  // Run in Terminal Panel asks (ADR-0046).
+  open(cwd: string | null, script?: string): Promise<TerminalInfo>;
   // Sends what the user typed or pasted to the terminal's program.
   write(id: string, data: string): Promise<void>;
   // Sets the terminal's size, in characters.

@@ -286,7 +286,8 @@ export function createBridge(
         }),
     },
     terminal: {
-      open: (cwd) => invoke(channels.terminal.open, cwd) as Promise<TerminalInfo>,
+      open: (cwd, script) =>
+        invoke(channels.terminal.open, cwd, script ?? null) as Promise<TerminalInfo>,
       write: (id, data) => invoke(channels.terminal.write, id, data) as Promise<void>,
       resize: (id, columns, rows) =>
         invoke(channels.terminal.resize, id, columns, rows) as Promise<void>,

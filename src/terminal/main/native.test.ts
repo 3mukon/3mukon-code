@@ -1,6 +1,33 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Prompts } from '../../ui/shared/prompts';
-import { terminalEnvironment, windowTerminalUi } from './native';
+import { spawnPty, terminalEnvironment, windowTerminalUi } from './native';
+
+describe('spawnPty', () => {
+  it('says whether the program edits its own line, as a shell waiting for a command does', async () => {
+    // A home of the test's own, so that the login shell reads none of the user's profile files.
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'pty-')));
+    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, TERM: 'xterm-256color' };
+    const options = { cwd: home, columns: 80, rows: 24, env };
+    const cat = spawnPty('/bin/cat', [], options);
+    const shell = spawnPty('/bin/zsh', ['-l'], options);
+    try {
+      let edits = false;
+      for (let tries = 0; tries < 200 && !edits; tries += 1) {
+        edits = await shell.editing();
+        if (!edits) await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(edits).toBe(true);
+      expect(await cat.editing()).toBe(false);
+    } finally {
+      cat.kill();
+      shell.kill();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('terminalEnvironment', () => {
   it('passes the app’s environment on with the terminal’s type and colours, and a UTF-8 locale where it has none', () => {

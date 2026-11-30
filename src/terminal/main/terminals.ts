@@ -12,6 +12,9 @@ export interface Pty {
   write(data: string): void;
   resize(columns: number, rows: number): void;
   kill(): void;
+  // Whether the program edits its own line, as a shell's line editor does while it waits for a
+  // command: the terminal then neither gathers lines nor echoes what it is given.
+  editing(): Promise<boolean>;
 }
 
 export interface PtyOptions {
@@ -54,6 +57,8 @@ interface Running {
   pty: Pty | null;
   // What the user typed before the program started, which it reads once it has.
   typed: string[];
+  // A script to type into the shell once it reads a command.
+  script?: string;
   // Starts the program at the terminal's size until its panel gives one.
   fallback: ReturnType<typeof setTimeout>;
   viewer: TerminalViewer;
@@ -69,6 +74,15 @@ interface Running {
 const COLUMNS = 80;
 const ROWS = 24;
 const SIZE_WAIT_MS = 1_000;
+// How often a terminal looks whether its shell reads a command yet, before it types a script, and
+// how long it waits for one without a line editor.
+const EDITOR_POLL_MS = 25;
+const EDITOR_WAIT_MS = 3_000;
+
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 // The terminals the main process runs for the windows. Each is a pseudo-terminal whose program prints
 // to the window that opened it and reads what that window sends; the terminals pass both on without
@@ -87,8 +101,14 @@ export class Terminals {
 
   // Opens a terminal for the window: the shell in the folder, or in the home folder when it is null,
   // or the program in the home folder. Its program starts at the first size the window gives, or
-  // after a second at 80 by 24.
-  open(viewer: TerminalViewer, cwd: string | null, program?: Program): TerminalInfo {
+  // after a second at 80 by 24. Given a script, the shell has it typed once it reads a command, each
+  // of its lines ended with Return, as Run in Terminal Panel asks (ADR-0046).
+  open(
+    viewer: TerminalViewer,
+    cwd: string | null,
+    program?: Program,
+    script?: string,
+  ): TerminalInfo {
     const folder = program === undefined ? (cwd ?? this.options.home) : this.options.home;
     const file = program?.file ?? this.options.shell;
     // A login shell, which reads the user's profile as macOS's Terminal does.
@@ -116,6 +136,7 @@ export class Terminals {
       ended,
       end,
     };
+    if (program === undefined && script !== undefined) running.script = script;
     this.running.set(info.id, running);
     return info;
   }
@@ -189,6 +210,22 @@ export class Terminals {
       if (this.running.get(id) === running) running.viewer.exit(id, code);
     });
     for (const data of running.typed.splice(0)) pty.write(data);
+    if (running.script !== undefined) void this.typeScript(running, pty, running.script);
+  }
+
+  // Types the script once the shell edits its own line, as it does while it waits for a command:
+  // before then, the terminal echoes what it is given, and the shell's line editor would show it once
+  // more. A shell without a line editor gets it after a few seconds, and never echoes it itself. The
+  // terminal's modes say whether the shell edits its line, and nothing that passes through is read.
+  private async typeScript(running: Running, pty: Pty, script: string): Promise<void> {
+    const gone = () => running.exited || this.running.get(running.info.id) !== running;
+    for (let waited = 0; waited < EDITOR_WAIT_MS; waited += EDITOR_POLL_MS) {
+      if (await pty.editing().catch(() => false)) break;
+      if (gone()) return;
+      await pause(EDITOR_POLL_MS);
+    }
+    if (gone()) return;
+    pty.write(`${script.replace(/\r?\n/g, '\r')}\r`);
   }
 
   private end(id: string, running: Running): void {
