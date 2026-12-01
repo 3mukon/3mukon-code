@@ -3,12 +3,26 @@ appId: io.github.3mukon.3mukon-code
 files:
   - out/**
   - '!out/native/**'
+  - '!out/*/THIRD-PARTY-LICENSES.md'
   # node-pty's prebuilt modules for other systems, which the app never loads.
   - '!**/node_modules/node-pty/prebuilds/!(darwin-arm64)/**'
   # The Claude Code binaries the Claude Agent SDK's packages for each platform bring: the app runs the
   # user's CLI or its own downloaded copy, and carries no provider's binary (ADR-0039). The Codex and
   # Grok Build packages are development dependencies, which the app leaves out anyway.
   - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**'
+extraResources:
+  - from: LICENSE
+    to: LICENSE.3mukon-code.txt
+  - from: out
+    to: Licenses
+    filter:
+      - '*/THIRD-PARTY-LICENSES.md'
+  # Tailwind is included as generated CSS, outside Vite's JavaScript dependency reports.
+  - from: node_modules/tailwindcss/LICENSE
+    to: Licenses/Tailwind CSS.txt
+  # The remark-math and rehype-katex npm packages omit their shared upstream licence.
+  - from: resources/licenses/remark-math.txt
+    to: Licenses/remark-math.txt
 # What the app runs as programs, which macOS cannot run from inside the app's archive: node-pty's module
 # and spawn helper (ADR-0015). The signing below signs them too.
 asarUnpack:

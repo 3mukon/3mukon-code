@@ -16,6 +16,22 @@ import { isolatedEnvironment } from '../smoke/app';
 // The packaged app, as scripts/package.sh builds it.
 const executable = join('dist', 'mac-arm64', '3mukon-code.app', 'Contents', 'MacOS', '3mukon-code');
 
+test('the packaged app carries the project licence and bundled dependency notices', () => {
+  const resources = join(executable, '..', '..', 'Resources');
+  expect(readFileSync(join(resources, 'LICENSE.3mukon-code.txt'), 'utf8')).toBe(
+    readFileSync('LICENSE', 'utf8'),
+  );
+  const rendererLicences = readFileSync(
+    join(resources, 'Licenses', 'renderer', 'THIRD-PARTY-LICENSES.md'),
+    'utf8',
+  );
+  expect(rendererLicences).toContain('Marijn Haverbeke');
+  expect(rendererLicences).toContain('Lucide Icons and Contributors');
+  expect(readFileSync(join(resources, 'Licenses', 'Tailwind CSS.txt'), 'utf8')).toBe(
+    readFileSync(join('node_modules', 'tailwindcss', 'LICENSE'), 'utf8'),
+  );
+});
+
 test('the packaged app names its Chrome extension’s build', () => {
   const extension = join(executable, '..', '..', 'Resources', 'chrome-connector', 'extension');
   expect(readFileSync(join(extension, 'build.js'), 'utf8')).toMatch(

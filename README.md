@@ -46,4 +46,4 @@ Start at [docs/INDEX.md](docs/INDEX.md). The hard base is [docs/architecture.md]
 
 ## Licence
 
-3mukon-code is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires a separate licence, negotiated with the maintainer and approved by them in advance.
+3mukon-code is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires a separate licence, negotiated with the maintainer and approved by them in advance. The macOS app bundle includes this licence, its required copyright notice and licence notices for bundled dependencies.
