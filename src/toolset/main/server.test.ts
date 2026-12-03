@@ -106,6 +106,7 @@ describe('the toolset', () => {
       'rather than AppleScript or other UI scripting from your shell',
       'need full access, which only the user can give',
       'before telling the user that something in a browser or another app cannot be done',
+      'tell the user what a setup requirement or refusal needs from them',
     ]) {
       expect(client.getInstructions()).toContain(words);
     }
