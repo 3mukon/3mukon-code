@@ -47,5 +47,5 @@ tags: []
 
 ## Invariants
 
-- The helper receives an app-owned coordination root and a narrow environment. Capability listing uses cached facts. An explicit `computer_targets` call may start the signed helper in order to read metadata. Target operations bind to the helper generation that produced their discovery or window handle. The model receives opaque references and image geometry. Process IDs, window numbers, AX objects and input markers remain private.
+- The helper receives an app-owned coordination root and a narrow environment. Capability listing uses cached facts, among them the helper's permissions as last read, which agents learn as computer use's state and the steps that would set it up. An explicit `computer_targets` call may start the signed helper in order to read metadata. Target operations bind to the helper generation that produced their discovery or window handle. The model receives opaque references and image geometry. Process IDs, window numbers, AX objects and input markers remain private.
 - Signed development and local packaged launch, permission preflights, restart, crash retirement and quit passed isolated checks on macOS 27.0.1. Exact capture, input and takeover also depend on the target state and permissions available on the host.

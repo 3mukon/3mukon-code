@@ -104,6 +104,33 @@ it.each([
   expect(execute).toHaveBeenCalledTimes(1);
 });
 
+// Capability discovery reports the user's setup from the source app composition gives, as it is at
+// each read, and nothing of it without one.
+it('reports what the user has set up from the source given, as it is at each read', () => {
+  expect(broker.capabilities('a').setup).toBeUndefined();
+  let computer: 'unavailable' | 'ready' = 'unavailable';
+  broker.reportSetup(() => ({
+    chrome: {
+      connection: 'disconnected',
+      needs: [{ kind: 'browser', browser: 'chrome', step: 'connect' }],
+    },
+    computer: { state: computer, needs: [] },
+  }));
+  expect(broker.capabilities('a').setup).toEqual({
+    chrome: {
+      connection: 'disconnected',
+      needs: [{ kind: 'browser', browser: 'chrome', step: 'connect' }],
+    },
+    computer: { state: 'unavailable', needs: [] },
+  });
+  computer = 'ready';
+  expect(broker.capabilitiesFor(a).setup?.computer.state).toBe('ready');
+  // Each tool can still be called, so that computer_targets can start the helper.
+  expect(broker.capabilities('a').tools.every((tool) => tool.availability.tools === 'ready')).toBe(
+    true,
+  );
+});
+
 // A tool's own check can name why it refused an argument, which the refusal gives back with the
 // argument's name; an argument refused for any other reason, or for one agents do not know, names
 // nothing.

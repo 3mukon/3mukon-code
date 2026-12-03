@@ -92,7 +92,7 @@ export async function startToolset({
     {
       name: 'automation_capabilities',
       description:
-        'Read what browser use and computer use can do in this session and the policy that applies to them, such as its sandbox level and whether each is set up, without starting a browser or the native helper: check it before using them when you are not sure they are available, and before telling the user that something in a browser or another app cannot be done.',
+        'Read what browser use and computer use can do in this session: the policy that applies to them, such as its sandbox level, and what the user has set up for each, as the app last read it, such as Chrome’s connection and computer use’s macOS permissions, with the steps that would set up what is missing. It starts no browser or helper. Check it before using them when you are not sure they are available, and before telling the user that something in a browser or another app cannot be done.',
       annotations: { readOnlyHint: true, openWorldHint: false },
       inputSchema: { type: 'object', properties: {} },
     },

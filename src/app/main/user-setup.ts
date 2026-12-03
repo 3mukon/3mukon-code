@@ -4,8 +4,14 @@ import type {
   ChromeProfileList,
 } from '../../browser/main/chrome-profile';
 import { MINIMUM_CHROME_VERSION, supportsChrome } from '../../browser/main/chrome-version';
-import type { HelperSetup } from '../../computer/shared/helper';
-import type { Outcome, SetupSnapshot } from '../../sessions/shared/automation';
+import type { HelperPermission, HelperSetup } from '../../computer/shared/helper';
+import type {
+  AutomationSetup,
+  Outcome,
+  PermissionState,
+  SetupRequirement,
+  SetupSnapshot,
+} from '../../sessions/shared/automation';
 import type { SetupAction, UserSetupBridge } from '../../toolset/shared/automation';
 
 type Permission = Extract<SetupAction, { kind: 'open-permission' }>['permission'];
@@ -122,6 +128,23 @@ export class UserSetup implements UserSetupBridge {
     return this.checkingChrome;
   }
 
+  // What agents learn of the setup through capability discovery, from the facts last read, for which
+  // it starts no check: Chrome's connection, and computer use's state, each with the steps in the
+  // app's settings that would set up what is missing, and no profile's name or folder's path.
+  agentSetup(): AutomationSetup {
+    const { chrome, computer } = this.current();
+    return {
+      chrome: {
+        connection: chrome.connection,
+        needs:
+          chrome.connection === 'disconnected'
+            ? [{ kind: 'browser', browser: 'chrome', step: 'connect' }]
+            : [],
+      },
+      computer: computerSetup(computer),
+    };
+  }
+
   subscribe(listener: (snapshot: SetupSnapshot) => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -231,4 +254,25 @@ export class UserSetup implements UserSetupBridge {
     this.lastPublished = serialized;
     for (const listener of this.listeners) listener(snapshot);
   }
+}
+
+// Computer use's state from its helper's permissions: unavailable where the helper could not report
+// them, unchecked before their first read, and otherwise ready, or needing a permission the user grants
+// in System Settings, or the helper's restart, which a permission granted while it runs waits for.
+function computerSetup(computer: SetupSnapshot['computer']): AutomationSetup['computer'] {
+  const states: [HelperPermission, PermissionState][] = [
+    ['accessibility', computer.accessibility],
+    ['screen-recording', computer.screenRecording],
+  ];
+  if (computer.inputMonitoring.required)
+    states.push(['input-monitoring', computer.inputMonitoring.state]);
+  if (states.some(([, state]) => state === 'unavailable'))
+    return { state: 'unavailable', needs: [] };
+  if (states.some(([, state]) => state === 'unknown')) return { state: 'unchecked', needs: [] };
+  const needs: SetupRequirement[] = states
+    .filter(([, state]) => state === 'not-granted')
+    .map(([permission]) => ({ kind: 'permission', permission }));
+  if (computer.restartRequired || states.some(([, state]) => state === 'restart-required'))
+    needs.push({ kind: 'restart-helper' });
+  return { state: needs.length === 0 ? 'ready' : 'needs-setup', needs };
 }

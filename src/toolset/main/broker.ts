@@ -6,6 +6,7 @@ import type {
   ActivityIncident,
   AutomationCapabilities,
   AutomationEvent,
+  AutomationSetup,
   AutomationLiveState,
   AutomationPolicy,
   AutomationSnapshot,
@@ -148,6 +149,9 @@ export class AutomationBroker {
   private readonly controlListeners = new Set<(control: ForegroundControl | undefined) => void>();
   private stopShortcut = false;
   private closed = false;
+  // What capability discovery reports of the user's setup: the facts app composition keeps, read as
+  // they are at each call, which never refreshes them, so that discovery starts nothing (ADR-0023).
+  private setupSource: () => AutomationSetup | undefined = () => undefined;
   constructor(
     tools: readonly AutomationTool[] = [],
     private readonly now: () => number = Date.now,
@@ -533,9 +537,15 @@ export class AutomationBroker {
     this.state(owner);
     return okay();
   }
+  // Has capability discovery report what the user has set up, from the source given.
+  reportSetup(source: () => AutomationSetup | undefined): void {
+    this.setupSource = source;
+  }
   capabilities(id: string): AutomationCapabilities {
     const owner = this.owner(id);
+    const setup = this.setupSource();
     return {
+      ...(setup === undefined ? {} : { setup: structuredClone(setup) }),
       policy: { ...owner.policy },
       resultLimits: { ...AUTOMATION_RESULT_LIMITS },
       tools: [...this.tools.values()].map(({ name, family, availability, maxArgumentBytes }) => ({

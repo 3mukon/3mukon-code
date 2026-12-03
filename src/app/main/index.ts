@@ -253,6 +253,8 @@ void app
       helper,
       openUrl: (address) => shell.openExternal(address),
     });
+    // What agents learn of the same setup through capability discovery, as last read.
+    toolset?.broker.reportSetup(() => setup.agentSetup());
     serveBridge({
       presentations,
       browser: embedded.browser,

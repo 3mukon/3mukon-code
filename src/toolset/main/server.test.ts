@@ -120,6 +120,25 @@ describe('the toolset', () => {
       policy: { mode: 'auto', sandbox: 'workspace-write' },
       tools: [],
     });
+    // With the setup app composition reports, the result says it, as last read.
+    toolset.broker.reportSetup(() => ({
+      chrome: { connection: 'unavailable', needs: [] },
+      computer: {
+        state: 'needs-setup',
+        needs: [{ kind: 'permission', permission: 'accessibility' }],
+      },
+    }));
+    expect(
+      (await client.callTool({ name: 'automation_capabilities' })).structuredContent,
+    ).toMatchObject({
+      setup: {
+        computer: {
+          state: 'needs-setup',
+          needs: [{ kind: 'permission', permission: 'accessibility' }],
+        },
+      },
+    });
+    toolset.broker.reportSetup(() => undefined);
   });
 
   it('gives each session a credential of its own, which ends with its access', async () => {

@@ -236,10 +236,28 @@ export interface ToolCapability {
   availability: Availability;
   maxArgumentBytes: number;
 }
+// What the user has set up for browser use and computer use, as the app last read it, which capability
+// discovery reports without starting a browser or the helper (ADR-0023): Chrome's connection, which
+// only tabs with a Chrome profile's sign-ins need, and computer use's state, from its helper's macOS
+// permissions, each with the steps in the app's settings that would set up what is missing. It names no
+// profile and no path.
+export interface AutomationSetup {
+  chrome: {
+    connection: SetupSnapshot['chrome']['connection'];
+    needs: readonly SetupRequirement[];
+  };
+  computer: {
+    // Unavailable where the helper could not report its permissions; unchecked before their first read.
+    state: 'ready' | 'needs-setup' | 'unchecked' | 'unavailable';
+    needs: readonly SetupRequirement[];
+  };
+}
 export interface AutomationCapabilities {
   policy: AutomationPolicy;
   tools: readonly ToolCapability[];
   resultLimits: { jsonBytes: number; imageBase64Bytes: number; imageEdge: number };
+  // Left out where whoever composes the toolset gives it no setup to report.
+  setup?: AutomationSetup;
 }
 export type CallTarget =
   | { state: 'resolved'; summary: TargetSummary }

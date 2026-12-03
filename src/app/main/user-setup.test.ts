@@ -290,4 +290,63 @@ describe('UserSetup', () => {
       dispatched: false,
     });
   });
+
+  // Agents learn of the setup through capability discovery, from the facts last read, with the steps
+  // that would set up what is missing, and no profile's name or folder's path.
+  describe('what agents learn of the setup', () => {
+    const computerFor = async (permissions: Partial<HelperStatus['permissions']>) => {
+      const { host, reportPermissions } = setup();
+      reportPermissions(permissions);
+      await host.snapshot();
+      return host.agentSetup().computer;
+    };
+
+    it('says computer use is unchecked before the helper reports, and unavailable where it cannot', async () => {
+      const { host, helper } = setup();
+      expect(host.agentSetup().computer).toEqual({ state: 'unchecked', needs: [] });
+      expect(helper.check).not.toHaveBeenCalled();
+      expect(
+        await computerFor({ accessibility: 'unavailable', screenRecording: 'unavailable' }),
+      ).toEqual({
+        state: 'unavailable',
+        needs: [],
+      });
+    });
+
+    it('names the permissions computer use lacks and the helper’s restart, or says it is ready', async () => {
+      expect(await computerFor({ accessibility: 'granted', screenRecording: 'granted' })).toEqual({
+        state: 'ready',
+        needs: [],
+      });
+      expect(
+        await computerFor({ accessibility: 'not-granted', screenRecording: 'granted' }),
+      ).toEqual({
+        state: 'needs-setup',
+        needs: [{ kind: 'permission', permission: 'accessibility' }],
+      });
+      expect(
+        await computerFor({
+          accessibility: 'granted',
+          screenRecording: 'restart-required',
+          restartRequired: true,
+        }),
+      ).toEqual({ state: 'needs-setup', needs: [{ kind: 'restart-helper' }] });
+      expect(
+        await computerFor({
+          accessibility: 'granted',
+          screenRecording: 'granted',
+          inputMonitoring: { required: true, state: 'not-granted' },
+        }),
+      ).toEqual({
+        state: 'needs-setup',
+        needs: [{ kind: 'permission', permission: 'input-monitoring' }],
+      });
+    });
+
+    it('gives Chrome’s connection, with the step to connect it where it is disconnected', () => {
+      const { host } = setup();
+      // Without Chrome's connector, as in a development build, Chrome is unavailable.
+      expect(host.agentSetup().chrome).toEqual({ connection: 'unavailable', needs: [] });
+    });
+  });
 });
