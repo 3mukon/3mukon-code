@@ -8,6 +8,7 @@ import {
 import { displayAddress, webAddress, type EmbeddedEngine } from '../../browser/main/page';
 import { SCRIPT_LIMITS } from '../../browser/main/page-script';
 import type { BrowserTabRef } from '../../browser/shared/browser';
+import type { ArgumentReason } from '../../sessions/shared/automation';
 import type { AutomationBroker } from '../../toolset/main/broker';
 import type {
   AutomationTool,
@@ -23,13 +24,17 @@ const target = z
     generation: z.int().positive(),
   })
   .describe('The tab, by the handle browser_open gave.');
+// Where an address of Chrome's own pages goes instead, which a tab never opens.
+const ownPages = 'Chrome’s own pages, such as chrome://settings, are for the computer tools.';
 const url = z
   .string()
   .max(4096)
   .refine((value) => webAddress(value) !== null, {
     message: 'Use an HTTP or HTTPS URL without embedded credentials.',
+    // Given back with the argument, so that the refusal says why.
+    params: { reason: 'not-web-address' satisfies ArgumentReason },
   })
-  .describe('The page’s address: an HTTP or HTTPS URL.');
+  .describe(`The page’s address: an HTTP or HTTPS URL. ${ownPages}`);
 const element = z.int().min(1).max(64);
 const script = z
   .string()
@@ -166,7 +171,7 @@ export function browserTools(
         url: url
           .optional()
           .describe(
-            'An HTTP or HTTPS address to open the tab at, as browser_navigate would; without one, the tab has no page yet.',
+            `An HTTP or HTTPS address to open the tab at, as browser_navigate would; without one, the tab has no page yet. ${ownPages}`,
           ),
       }),
       ({ sharing }) => {

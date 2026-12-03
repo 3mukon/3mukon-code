@@ -141,7 +141,7 @@ export function computerAutomation(
     tools: [
       tool(
         'computer_targets',
-        'List the running macOS applications, native apps you can work in, as a bounded inventory: give an application’s discovery ID to computer_select.',
+        'List the running native macOS apps you can work in, such as Finder, System Settings or Chrome for its own windows and settings pages, as a bounded inventory: give an application’s discovery ID to computer_select.',
         z.strictObject({}),
         () => metadata,
         async (_args, { owner, signal }) => ({ outcome: await computer.discover(owner, signal) }),

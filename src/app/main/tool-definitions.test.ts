@@ -40,4 +40,23 @@ describe('the built-in tools’ definitions', () => {
       expect(first.length, tool.name).toBeLessThanOrEqual(240);
     }
   });
+
+  // An agent that has a browser's own page or another app to work in finds the computer tools, by the
+  // words a search would use, from the browser tools' address.
+  it('send Chrome’s own pages to the computer tools, which lead with the apps a request would name', () => {
+    const tools = builtInTools();
+    for (const name of ['browser_open', 'browser_navigate']) {
+      const tool = tools.find((one) => one.name === name);
+      const schema = z.toJSONSchema(tool?.inputSchema ?? z.object({})) as {
+        properties?: Record<string, { description?: string }>;
+      };
+      expect(schema.properties?.url?.description, name).toContain(
+        'Chrome’s own pages, such as chrome://settings, are for the computer tools.',
+      );
+    }
+    const targets = tools.find((tool) => tool.name === 'computer_targets')?.description ?? '';
+    const first = targets.split(/(?<=[.:;])\s/)[0] ?? '';
+    for (const word of ['macOS', 'Finder', 'System Settings', 'Chrome', 'settings pages'])
+      expect(first, word).toContain(word);
+  });
 });

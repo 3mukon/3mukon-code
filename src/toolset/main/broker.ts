@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 import type { ApprovalAnswer } from '../../sessions/shared/events';
 import type {
   ActivityIncident,
@@ -31,6 +32,7 @@ import { Activity } from './activity';
 import {
   AUTOMATION_ACTIVITY_LIMITS,
   AUTOMATION_RESULT_LIMITS,
+  argumentReasons,
 } from '../../sessions/shared/automation';
 import {
   validResult,
@@ -53,6 +55,20 @@ import { isAutomationReceipt } from '../../sessions/shared/toolset-result';
 const CALL_TIMEOUT = 60_000;
 const OPERATION_TIMEOUT = 10 * 60_000;
 type Refusal = Extract<Outcome, { status: 'refused' }>;
+// The argument a tool's own check refused and why, from the first issue whose schema names a reason
+// agents know (`params.reason`) on one of the tool's arguments; any other invalid argument names
+// nothing, as before.
+function argumentRefusal(error: unknown): RefusalDetail | undefined {
+  if (!(error instanceof z.ZodError)) return undefined;
+  for (const issue of error.issues) {
+    const [field, ...deeper] = issue.path;
+    const reason: unknown = issue.code === 'custom' ? issue.params?.reason : undefined;
+    const known = argumentReasons.find((name) => name === reason);
+    if (typeof field === 'string' && field.length <= 64 && deeper.length === 0 && known)
+      return { kind: 'argument', field, reason: known };
+  }
+  return undefined;
+}
 const refuse = (code: FailureCode, detail?: RefusalDetail): Refusal => ({
   status: 'refused',
   code,
@@ -701,8 +717,11 @@ export class AutomationBroker {
         const args = tool.inputSchema.parse(JSON.parse(key));
         request = { key, args, plan: tool.plan(args, owner.id) };
       }
-    } catch {
-      // Keep the argument refusal if the caller's turn and action ID are valid.
+    } catch (error) {
+      // Keep the argument refusal if the caller's turn and action ID are valid, naming the argument
+      // and why where the tool's own check says.
+      const named = argumentRefusal(error);
+      if (named) invalidInput = refuse('invalid-request', named);
     }
     if (request) {
       const { plan } = request;

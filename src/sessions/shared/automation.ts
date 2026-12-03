@@ -60,12 +60,19 @@ export type SetupRequirement =
   | { kind: 'browser'; browser: 'chrome'; step: 'connect' }
   | { kind: 'permission'; permission: 'accessibility' | 'screen-recording' | 'input-monitoring' }
   | { kind: 'restart-helper' };
+// Why a tool's own check refused an argument's value, as the tool's schema names it on its issue
+// (`params.reason`), which the broker gives back with the argument's name so that the agent can tell
+// its next step from the refusal.
+export const argumentReasons = ['not-web-address'] as const;
+export type ArgumentReason = (typeof argumentReasons)[number];
 export type RefusalDetail =
   | {
       kind: 'argument';
       field: 'actionId';
       reason: 'required' | 'invalid-type' | 'too-short' | 'too-long';
     }
+  // An argument a tool's own check refused, by its name in the tool's schema.
+  | { kind: 'argument'; field: string; reason: ArgumentReason }
   | { kind: 'setup'; requirement: SetupRequirement }
   | { kind: 'availability'; reason: AvailabilityReason }
   | { kind: 'denial'; message: string }

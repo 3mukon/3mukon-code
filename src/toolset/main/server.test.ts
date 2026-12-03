@@ -99,9 +99,21 @@ describe('the toolset', () => {
       expect(client.getInstructions()).toContain(name);
     }
     expect(client.getInstructions()).toContain('rather than a subagent of your own');
-    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
-      'automation_capabilities',
-    ]);
+    // A browser's own pages and other apps go to the computer tools, not to the shell's scripting,
+    // and an agent checks what they can do before it gives up.
+    for (const words of [
+      'Chrome’s own windows and its chrome:// pages',
+      'rather than AppleScript or other UI scripting from your shell',
+      'need full access, which only the user can give',
+      'before telling the user that something in a browser or another app cannot be done',
+    ]) {
+      expect(client.getInstructions()).toContain(words);
+    }
+    const listed = (await client.listTools()).tools;
+    expect(listed.map((tool) => tool.name)).toEqual(['automation_capabilities']);
+    expect(listed[0]?.description).toContain(
+      'before telling the user that something in a browser or another app cannot be done',
+    );
     const result = await client.callTool({ name: 'automation_capabilities' });
     expect(result.structuredContent).toMatchObject({
       policy: { mode: 'auto', sandbox: 'workspace-write' },

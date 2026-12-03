@@ -104,6 +104,27 @@ it.each([
   expect(execute).toHaveBeenCalledTimes(1);
 });
 
+// A tool's own check can name why it refused an argument, which the refusal gives back with the
+// argument's name; an argument refused for any other reason, or for one agents do not know, names
+// nothing.
+it('names an argument a tool’s own check refused and why, and nothing for other invalid arguments', async () => {
+  const bare = { status: 'refused', code: 'invalid-request', dispatched: false };
+  const refused = await broker.dispatch(a, 'address', { url: 'chrome://settings' }, {});
+  expect(refused.outcome).toEqual({
+    ...bare,
+    detail: { kind: 'argument', field: 'url', reason: 'not-web-address' },
+  });
+  expect(broker.record('a', refused.automation.callId)?.outcome).toEqual(refused.outcome);
+  expect((await broker.dispatch(a, 'address', { url: 42 }, {})).outcome).toEqual(bare);
+  expect(
+    (await broker.dispatch(a, 'address', { url: 'https://example.test', note: 'odd' }, {})).outcome,
+  ).toEqual(bare);
+  expect(execute).not.toHaveBeenCalled();
+  expect(
+    (await broker.dispatch(a, 'address', { url: 'https://example.test' }, {})).outcome,
+  ).toEqual(result().outcome);
+});
+
 // A call without an actionId (ADR-0045): one that changes something is keyed by its tool and
 // arguments within its turn, and one that only reads runs afresh.
 it('takes a change repeated without an actionId in its turn as the same action, and runs it again in a later turn', async () => {
@@ -149,6 +170,18 @@ beforeEach(async () => {
     tool('unknown_destination', { destinationKnown: false }, 'computer'),
     tool('panel_present', {}, 'panel'),
     tool('open', { operation: null, effect: 'metadata' }),
+    {
+      ...tool('address', { operation: null, effect: 'metadata' }),
+      inputSchema: z.strictObject({
+        url: z
+          .string()
+          .refine((value) => value.startsWith('https:'), { params: { reason: 'not-web-address' } }),
+        note: z
+          .string()
+          .refine((value) => value !== 'odd', { params: { reason: 'made-up' } })
+          .optional(),
+      }),
+    },
   ]);
   await broker.bind('a', join(root, 'a'), policy, [join(root, 'temporary')]);
   await broker.bind('b', join(root, 'b'), policy);
@@ -411,7 +444,7 @@ describe('trusted automation dispatch', () => {
   });
   it('discovers lazily and refuses unavailable setup or image input before operations', async () => {
     const target = tab();
-    expect(broker.capabilities('a').tools).toHaveLength(11);
+    expect(broker.capabilities('a').tools).toHaveLength(12);
     expect(execute).not.toHaveBeenCalled();
     broker.availability('change', {
       tools: 'unavailable',

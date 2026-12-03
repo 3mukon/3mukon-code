@@ -53,8 +53,9 @@ The app's own tools reach agents through providers that may list them only after
 - **The MCP instructions** (`src/toolset/main/server.ts`) are the one text every provider shows whatever it defers. They map every tool group by its tools' names, and say when a group is the one to use rather than a provider's own tools. Details belong in the tools.
 - **A description** starts with what the tool does, in the words a request for it would use, and says when to call it. The details come after.
 - **Every parameter** has a description, since a schema found by a search has to say what to give.
+- **A refused argument** says which argument and why, where the tool's own check can name the reason (`params.reason` on its schema's issue, one of `argumentReasons`), so that the refusal tells the agent its next step.
 - **Every tool** declares its effects as MCP annotations (`ToolEffects`): whether it only reads and whether it reaches the web, and, where they apply, whether it may change or end what it acts on and whether a repeat does nothing more.
-- **Tests:** `src/app/main/tool-definitions.test.ts` and `src/toolset/main/server.test.ts` check these.
+- **Tests:** `src/app/main/tool-definitions.test.ts`, `src/toolset/main/server.test.ts` and `src/toolset/main/broker.test.ts` check these.
 
 ## Commits
 

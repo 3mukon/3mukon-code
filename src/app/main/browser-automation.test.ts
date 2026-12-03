@@ -62,3 +62,20 @@ describe('browser_open with an address (ADR-0045)', () => {
     expect(result?.next).toBeUndefined();
   });
 });
+
+describe('an address the browser tools refuse', () => {
+  it('is named not a web address, which the broker gives back with the argument', () => {
+    const tools = browserTools(fakeBrowser() as never);
+    const tried = [
+      { name: 'browser_open', args: { url: 'chrome://settings' } },
+      { name: 'browser_navigate', args: { target: TAB, url: 'chrome://settings' } },
+    ];
+    for (const { name, args } of tried) {
+      const parsed = tools.find((tool) => tool.name === name)?.inputSchema.safeParse(args);
+      expect(parsed?.success, name).toBe(false);
+      expect(parsed?.error?.issues, name).toContainEqual(
+        expect.objectContaining({ path: ['url'], params: { reason: 'not-web-address' } }),
+      );
+    }
+  });
+});
