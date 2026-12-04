@@ -367,7 +367,7 @@ export class SessionHost {
     const session = this.session(id);
     const hostedBefore = this.sessions.get(id);
     const wasRunning = hostedBefore?.state.turnRunning === true;
-    const prepared = this.turnContext(hostedBefore);
+    const prepared = this.turnContext(hostedBefore, 'message');
     try {
       if (prepared && session.supportsHostContext === true) {
         await session.send(text, images, prepared.context, prepared);
@@ -1246,13 +1246,17 @@ export class SessionHost {
   }
 
   // Marks notices told, and shows them in the session's activity.
-  private told(hosted: Hosted, notices: readonly InboxNotice[]): void {
+  private told(hosted: Hosted, notices: readonly InboxNotice[], beforeMessage?: string): void {
     this.inboxes.told(
       hosted.id,
       notices.map((notice) => notice.id),
     );
     if (this.sessions.get(hosted.id) === hosted) {
-      this.apply(hosted, { type: 'inbox', notices: [...notices] });
+      this.apply(hosted, {
+        type: 'inbox',
+        notices: [...notices],
+        ...(beforeMessage === undefined ? {} : { beforeMessage }),
+      });
     }
   }
 
@@ -1260,18 +1264,21 @@ export class SessionHost {
   // of new messages, with what tells each of its delivery.
   private turnContext(
     hosted: Hosted | undefined,
+    input: 'message' | 'wake',
   ): (HostContextDelivery & { context: HostTurnContext }) | undefined {
     const prepared = prepareContext(hosted?.automation);
     const notices = hosted === undefined ? [] : this.untold(hosted);
     if (hosted === undefined || notices.length === 0) return prepared;
+    const messageId = input === 'message' ? randomUUID() : undefined;
     return {
+      ...(messageId === undefined ? {} : { messageId }),
       context: {
         presentationNotices: prepared?.context.presentationNotices ?? [],
         inboxNotices: notices,
       },
       accepted: (delivered) => {
         prepared?.accepted(delivered);
-        this.told(hosted, notices);
+        this.told(hosted, notices, messageId);
       },
       failed: () => {
         prepared?.failed();
@@ -1288,7 +1295,7 @@ export class SessionHost {
     if (this.sessions.get(hosted.id) !== hosted || state.closed || state.turnRunning) return;
     if (hosted.sending === true || hosted.waking === true || openRequests(state).length > 0) return;
     if (this.inboxes.untold(hosted.id).length === 0) return;
-    const prepared = this.turnContext(hosted);
+    const prepared = this.turnContext(hosted, 'wake');
     if (prepared?.context.inboxNotices === undefined) {
       prepared?.failed();
       return;

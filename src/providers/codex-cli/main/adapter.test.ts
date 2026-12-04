@@ -1301,7 +1301,12 @@ describe('a Codex session', () => {
     const { session, events } = await startSession();
     const notice = { id: 'n1', from: 'child', fromTitle: 'Tests', summary: 'Done', sentAt: 1 };
     const context = { presentationNotices: [], inboxNotices: [notice] };
-    await session.send('Go on', [], context, { accepted: vi.fn(), failed: vi.fn() });
+    await session.send('Go on', [], context, {
+      messageId: 'u1',
+      accepted: vi.fn(),
+      failed: vi.fn(),
+    });
+    expect(events).toContainEqual({ type: 'message', id: 'u1', role: 'user', text: 'Go on' });
     expect(current().params('turn/start')?.input).toEqual([
       expect.objectContaining({
         type: 'text',

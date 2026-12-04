@@ -441,8 +441,8 @@ describe('Translator.history', () => {
       content: [inbox, { type: 'text', text: 'Go on', text_elements: [] }],
     } as unknown as ThreadItem;
     expect(translator.history(beside)).toEqual([
-      { type: 'message', id: 'u1', role: 'user', text: 'Go on' },
       { type: 'inbox', notices: [notice] },
+      { type: 'message', id: 'u1', role: 'user', text: 'Go on' },
     ]);
     const alone = { type: 'userMessage', id: 'u2', content: [inbox] } as unknown as ThreadItem;
     expect(translator.history(alone)).toEqual([{ type: 'inbox', notices: [notice] }]);

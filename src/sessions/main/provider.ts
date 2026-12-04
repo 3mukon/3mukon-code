@@ -279,6 +279,9 @@ export interface HostTurnContext {
 // Separate from the serializable context: queued input is not yet delivery. The adapter settles
 // this only on a native acknowledgement, or failure, including cancellation of its queued messages.
 export interface HostContextDelivery {
+  // When set, use this id for the user's message in the activity. On acceptance the host places
+  // the accompanying inbox notices immediately before that message.
+  messageId?: string;
   // Queued messages can share a bounded context. Omitted notices stay pending, and an older
   // prepared version cannot acknowledge a newer change.
   accepted(delivered?: readonly PresentationNotice[]): void;

@@ -74,10 +74,15 @@ function fakeProvider(id: ProviderId, fail = false, echo = false) {
     });
     if (echo) {
       let turns = 0;
-      calls.send.mockImplementation((text) => {
+      calls.send.mockImplementation((text, _images, _context, delivery) => {
         turns += 1;
         onEvent({ type: 'turn-started' });
-        onEvent({ type: 'message', id: `sent-${String(turns)}`, role: 'user', text });
+        onEvent({
+          type: 'message',
+          id: delivery?.messageId ?? `sent-${String(turns)}`,
+          role: 'user',
+          text,
+        });
         return Promise.resolve();
       });
     }
@@ -1208,6 +1213,27 @@ describe('SessionHost coordination', () => {
     emit({ type: 'turn-ended', outcome: 'completed' });
     await tick();
     expect(claude.sessions[0]?.deliverContext).not.toHaveBeenCalled();
+  });
+
+  it('shows a child’s failure before the follow-up that carried it, even after later activity', async () => {
+    const { host, claude, parent, emit, coordinator } = await withParent();
+    await coordinator.start(parent, { prompt: 'Review the changes' });
+    claude.listeners[1]?.({ type: 'turn-ended', outcome: 'failed', error: 'Usage limit reached' });
+    await host.send(parent, 'How is the review going?');
+    const delivery = claude.sessions[0]?.send.mock.calls.at(-1)?.[3];
+    expect(delivery).toBeDefined();
+    expect(host.snapshot(parent)?.state.timeline.some((item) => item.type === 'inbox')).toBe(false);
+    emit({ type: 'message', id: 'a1', role: 'agent', text: 'Checking' });
+    await host.send(parent, 'Anything else?');
+    delivery?.accepted();
+    claude.sessions[0]?.send.mock.calls.at(-1)?.[3]?.accepted();
+    expect(host.snapshot(parent)?.state.timeline).toEqual([
+      expect.objectContaining({ text: 'Lead the work' }),
+      { type: 'inbox', notices: [expect.objectContaining({ report: 'failed' })] },
+      expect.objectContaining({ text: 'How is the review going?' }),
+      expect.objectContaining({ text: 'Checking' }),
+      expect.objectContaining({ text: 'Anything else?' }),
+    ]);
   });
 
   it('wakes a session as its turn ends with messages untold, and never while it waits on the user', async () => {

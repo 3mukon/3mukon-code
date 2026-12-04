@@ -631,7 +631,7 @@ describe('a Claude Code session', () => {
 
   it('tells the agent of new messages in a document of its own beside the message, accepted once Claude Code takes it', async () => {
     const { session, events } = await startSession();
-    const delivery = { accepted: vi.fn(), failed: vi.fn() };
+    const delivery = { messageId: 'u1', accepted: vi.fn(), failed: vi.fn() };
     await session.send(
       'Go on',
       [],
@@ -652,7 +652,7 @@ describe('a Claude Code session', () => {
     ).message.content;
     expect(JSON.parse(block?.source.data ?? '')).toMatchObject({ messages: [inboxNotice] });
     expect(events.filter((event) => event.type === 'message')).toEqual([
-      expect.objectContaining({ role: 'user', text: 'Go on' }),
+      { type: 'message', id: 'u1', role: 'user', text: 'Go on' },
     ]);
     expect(delivery.accepted).not.toHaveBeenCalled();
     current().push(current().inputs[0]);
@@ -699,35 +699,40 @@ describe('a Claude Code session', () => {
     expect(delivery.accepted).toHaveBeenCalledOnce();
   });
 
-  it('gives back the notices of new messages from Claude Code’s transcript', async () => {
-    const provider = createClaudeCodeProvider({ gatewaysDir, install });
-    vi.mocked(getSessionMessages).mockResolvedValueOnce([
-      {
-        type: 'user',
-        uuid: 'u1',
-        session_id: 's',
-        parent_tool_use_id: null,
-        parent_agent_id: null,
-        message: {
-          role: 'user',
-          content: [
-            {
-              type: 'document',
-              title: 'App inbox',
-              source: {
-                type: 'text',
-                media_type: 'text/plain',
-                data: JSON.stringify({ source: '3mukon-code:inbox', messages: [inboxNotice] }),
+  it.each(['', 'Go on'])(
+    'replays inbox notices before any accompanying user text (%j)',
+    async (text) => {
+      const provider = createClaudeCodeProvider({ gatewaysDir, install });
+      vi.mocked(getSessionMessages).mockResolvedValueOnce([
+        {
+          type: 'user',
+          uuid: 'u1',
+          session_id: 's',
+          parent_tool_use_id: null,
+          parent_agent_id: null,
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                title: 'App inbox',
+                source: {
+                  type: 'text',
+                  media_type: 'text/plain',
+                  data: JSON.stringify({ source: '3mukon-code:inbox', messages: [inboxNotice] }),
+                },
               },
-            },
-          ],
+              ...(text === '' ? [] : [{ type: 'text', text }]),
+            ],
+          },
         },
-      },
-    ] as unknown as Awaited<ReturnType<typeof getSessionMessages>>);
-    expect(await provider.history('s', '/work')).toEqual([
-      { type: 'inbox', notices: [inboxNotice] },
-    ]);
-  });
+      ] as unknown as Awaited<ReturnType<typeof getSessionMessages>>);
+      expect(await provider.history('s', '/work')).toEqual([
+        { type: 'inbox', notices: [inboxNotice] },
+        ...(text === '' ? [] : [{ type: 'message', id: 'u1', role: 'user', text }]),
+      ]);
+    },
+  );
 
   it('switches the model and the effort in place', async () => {
     const { session, events } = await startSession();

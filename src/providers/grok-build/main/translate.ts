@@ -69,10 +69,12 @@ export class Translator {
 
   update(update: SessionUpdate): SessionEvent[] {
     switch (update.sessionUpdate) {
-      case 'user_message_chunk':
-        return update.content.type === 'resource'
-          ? inboxOf(update.content)
-          : this.chunk('user', update.content);
+      case 'user_message_chunk': {
+        if (update.content.type !== 'resource') return this.chunk('user', update.content);
+        const inbox = inboxOf(update.content);
+        if (inbox.length > 0) this.endMessage();
+        return inbox;
+      }
       case 'agent_message_chunk':
         return this.chunk('agent', update.content);
       case 'agent_thought_chunk':

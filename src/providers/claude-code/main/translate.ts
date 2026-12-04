@@ -208,8 +208,8 @@ export class Translator {
     const blocks = content as Exclude<UserContent, string>;
     const text = blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
     return [
-      ...userText(message.uuid, text, imagesOf(blocks)),
       ...inboxOf(blocks),
+      ...userText(message.uuid, text, imagesOf(blocks)),
       ...this.toolResults(blocks, undefined),
     ];
   }

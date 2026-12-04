@@ -1,6 +1,7 @@
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { describe, expect, it } from 'vitest';
 import type { SessionEvent } from '../../../sessions/shared/events';
+import { applyEvent, initialSessionState } from '../../../sessions/shared/session-state';
 import { currentChoices, Translator } from './translate';
 
 const text = (value: string) => ({ type: 'text' as const, text: value });
@@ -17,21 +18,27 @@ describe('messages', () => {
       type: 'resource' as const,
       resource: { uri, mimeType: 'text/plain', text: value },
     });
-    expect(
-      translate([
-        {
-          sessionUpdate: 'user_message_chunk',
-          content: resource(
-            'app://3mukon-code/inbox',
-            JSON.stringify({ source: '3mukon-code:inbox', messages: [notice] }),
-          ),
-        },
-        {
-          sessionUpdate: 'user_message_chunk',
-          content: resource('app://3mukon-code/presentation-state', '{}'),
-        },
-      ]),
-    ).toEqual([{ type: 'inbox', notices: [notice] }]);
+    const events = translate([
+      { sessionUpdate: 'user_message_chunk', content: text('Start') },
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: resource(
+          'app://3mukon-code/inbox',
+          JSON.stringify({ source: '3mukon-code:inbox', messages: [notice] }),
+        ),
+      },
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: resource('app://3mukon-code/presentation-state', '{}'),
+      },
+      { sessionUpdate: 'user_message_chunk', content: text('Go on') },
+    ]);
+    const timeline = events.reduce(applyEvent, initialSessionState()).timeline;
+    expect(timeline).toEqual([
+      expect.objectContaining({ type: 'message', text: 'Start' }),
+      { type: 'inbox', notices: [notice] },
+      expect.objectContaining({ type: 'message', text: 'Go on' }),
+    ]);
   });
 
   it('streams chunks of one role into one message until something else comes between', () => {

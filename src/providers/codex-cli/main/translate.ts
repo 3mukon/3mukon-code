@@ -140,6 +140,7 @@ export class Translator {
     );
     if (text.trim() === '' && images.length === 0) return inbox;
     return [
+      ...inbox,
       {
         type: 'message',
         id: item.id,
@@ -147,7 +148,6 @@ export class Translator {
         text,
         ...(images.length === 0 ? {} : { images }),
       },
-      ...inbox,
     ];
   }
 

@@ -694,7 +694,7 @@ class AntigravitySession implements ProviderSession {
     }
     this.onEvent({
       type: 'message',
-      id: randomUUID(),
+      id: delivery?.messageId ?? randomUUID(),
       role: 'user',
       text,
       ...(images.length === 0 ? {} : { images }),

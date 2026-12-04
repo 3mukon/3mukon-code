@@ -294,10 +294,27 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
     }
     case 'resumed':
       return { ...state, closed: false, historyFailed: false };
-    case 'inbox':
-      return event.notices.length === 0
-        ? state
-        : append(state, { type: 'inbox', notices: event.notices });
+    case 'inbox': {
+      // Overlapping sends can carry the same notice before either has been acknowledged.
+      const seen = new Set(
+        state.timeline.flatMap((item) =>
+          item.type === 'inbox' ? item.notices.map((n) => n.id) : [],
+        ),
+      );
+      const notices = event.notices.filter((notice) => {
+        if (seen.has(notice.id)) return false;
+        seen.add(notice.id);
+        return true;
+      });
+      if (notices.length === 0) return state;
+      const item = { type: 'inbox' as const, notices };
+      const index =
+        event.beforeMessage === undefined ? -1 : find(state, 'message', event.beforeMessage);
+      if (index < 0) return append(state, item);
+      const timeline = [...state.timeline];
+      timeline.splice(index, 0, item);
+      return { ...state, timeline };
+    }
     // Once for each compaction, however often the provider reports it.
     case 'compaction':
       return find(state, 'compaction', event.id) >= 0

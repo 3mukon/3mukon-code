@@ -1210,7 +1210,7 @@ class CodexSession implements ProviderSession {
     if (!steering) this.announceTurn();
     this.onEvent({
       type: 'message',
-      id: randomUUID(),
+      id: message.delivery?.messageId ?? randomUUID(),
       role: 'user',
       text: message.text,
       ...(message.images.length === 0 ? {} : { images: message.images }),

@@ -226,8 +226,9 @@ export type SessionEvent =
   // provider sends.
   | { type: 'resumed' }
   // Messages from other sessions that the agent was told of, by their summaries (ADR-0036): a host
-  // event as the notices are given, and a provider's as its history gives them back.
-  | { type: 'inbox'; notices: InboxNotice[] }
+  // event as the notices are given, and a provider's as its history gives them back. A live send
+  // names the user's message that carried them, which can already be on screen when acknowledged.
+  | { type: 'inbox'; notices: InboxNotice[]; beforeMessage?: string }
   // The provider compacted the conversation, summarizing what came before to free its context window:
   // on its own as the window filled (auto), at a command (manual), or where it does not say.
   | { type: 'compaction'; id: string; trigger?: 'auto' | 'manual' }

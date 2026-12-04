@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionEvent } from '../../../sessions/shared/events';
 import { INBOX_CONTEXT_URI, inboxContext } from '../../../sessions/shared/inbox';
+import { applyEvent, initialSessionState } from '../../../sessions/shared/session-state';
 import { commandOf, currentChoices, toolArguments, toolNameOf, Translator } from './translate';
 
 describe('the translation of Antigravity’s updates', () => {
@@ -150,6 +151,9 @@ describe('the translation of Antigravity’s updates', () => {
   it('gives back the notices of new messages from a replayed message’s resource, and nothing from another', () => {
     const translator = new Translator('/work');
     const notice = { id: 'n1', from: 'other', fromTitle: 'Other', summary: 'Done', sentAt: 5 };
+    const user = (text: string) =>
+      translator.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+    const first = user('Start');
     const replayed: SessionEvent[] = translator.update({
       sessionUpdate: 'user_message_chunk',
       content: {
@@ -170,6 +174,15 @@ describe('the translation of Antigravity’s updates', () => {
       },
     });
     expect(other).toEqual([]);
+    const timeline = [...first, ...replayed, ...user('Go on')].reduce(
+      applyEvent,
+      initialSessionState(),
+    ).timeline;
+    expect(timeline).toEqual([
+      expect.objectContaining({ type: 'message', text: 'Start' }),
+      { type: 'inbox', notices: [notice] },
+      expect.objectContaining({ type: 'message', text: 'Go on' }),
+    ]);
   });
 });
 
