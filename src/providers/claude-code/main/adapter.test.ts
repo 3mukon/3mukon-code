@@ -677,6 +677,21 @@ describe('a Claude Code session', () => {
     ).rejects.toThrow('turn is running');
   });
 
+  it('accepts an inbox delivery with a user message when Claude names it on the reply without echoing it', async () => {
+    const { session } = await startSession();
+    const delivery = { accepted: vi.fn(), failed: vi.fn() };
+    await session.send(
+      'Continue',
+      [],
+      { presentationNotices: [], inboxNotices: [inboxNotice] },
+      delivery,
+    );
+    await waitFor(() => current().inputs.length === 1);
+    const { uuid } = current().inputs[0] as { uuid: string };
+    current().push({ ...result, user_message_uuids: [uuid] });
+    await waitFor(() => delivery.accepted.mock.calls.length === 1);
+  });
+
   it('accepts a turn of the app’s own as its first output comes, where Claude Code echoes no message', async () => {
     const { session } = await startSession();
     const delivery = { accepted: vi.fn(), failed: vi.fn() };
@@ -697,6 +712,24 @@ describe('a Claude Code session', () => {
     current().push(result);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(delivery.accepted).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the inbox pending when a context-only turn fails without a reply or input acknowledgement', async () => {
+    const { session } = await startSession();
+    const delivery = { accepted: vi.fn(), failed: vi.fn() };
+    await session.deliverContext?.(
+      { presentationNotices: [], inboxNotices: [inboxNotice] },
+      delivery,
+    );
+    await waitFor(() => current().inputs.length === 1);
+    current().push({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: ['Could not resume'],
+    });
+    await waitFor(() => delivery.failed.mock.calls.length === 1);
+    expect(delivery.accepted).not.toHaveBeenCalled();
   });
 
   it.each(['', 'Go on'])(

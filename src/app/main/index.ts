@@ -328,6 +328,7 @@ void app
     };
     setup.start();
     openWindow();
+    sessions.deliverPendingInboxes();
     setTimeout(() => {
       void sessions.catchUp();
     }, CATCH_UP_AFTER_MS);

@@ -232,6 +232,8 @@ export type SessionEvent =
   // The provider compacted the conversation, summarizing what came before to free its context window:
   // on its own as the window filled (auto), at a command (manual), or where it does not say.
   | { type: 'compaction'; id: string; trigger?: 'auto' | 'manual' }
-  | { type: 'error'; message: string }
+  // An error, in the provider's or the host's words; `during` names what the app was doing, which the
+  // window says in its own words, as resuming a session to tell it of its new messages (ADR-0047).
+  | { type: 'error'; message: string; during?: 'inbox-resume' }
   // The session ended, and its provider process with it.
   | { type: 'closed'; error?: string };

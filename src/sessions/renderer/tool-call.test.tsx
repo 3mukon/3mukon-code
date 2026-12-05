@@ -168,7 +168,7 @@ describe('ToolCall’s MCP calls', () => {
         })}
       />,
     );
-    expect(line()).toBe('Sent a message: Tests pass');
+    expect(line()).toBe('Message to inbox: Tests pass');
     expect(screen.getByText('Tests pass').className).toContain('text-[12px]');
     expect(screen.queryByText(/mcp__/)).toBeNull();
     // Opened, the entry shows what the tool answered.

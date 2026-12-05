@@ -351,10 +351,16 @@ const Item = memo(function Item({ item, agent, from, oldestWaiting, renderReques
           </span>
         </p>
       );
+    // An error in the provider's or the host's words, after what the app was doing in its own, as
+    // resuming the session to tell it of its new messages (ADR-0047).
     case 'error':
       return (
         <p className="my-3 whitespace-pre-wrap text-del">
-          {item.message ?? t('sessions.page.failed')}
+          {item.during === 'inbox-resume'
+            ? item.message === undefined
+              ? t('sessions.page.inboxResumeFailed')
+              : t('sessions.page.inboxResumeFailedBecause', { reason: item.message })
+            : (item.message ?? t('sessions.page.failed'))}
         </p>
       );
   }

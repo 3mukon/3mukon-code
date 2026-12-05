@@ -38,6 +38,7 @@ import type {
   InboxEntry,
   Provider,
   ProviderSession,
+  SentMessage,
   SessionAutomation,
   SessionAutomationHost,
   SessionCoordinator,
@@ -56,6 +57,7 @@ import { matchOf, memoryTextStorage, textOf, type TextStorage } from './texts';
 // How long a child that ends itself waits before it closes, so that the result of its call reaches
 // it.
 const SELF_END_MS = 1_000;
+const CHILD_LIMIT_REASON = `A session can have at most ${String(CHILD_LIMIT)} children running at once; end one first.`;
 
 // How long a provider has to list its models before the list fails.
 const MODELS_TIMEOUT_MS = 60_000;
@@ -121,6 +123,10 @@ interface Hosted {
   closedByHost?: true;
   // Whether the host is telling the session of its new messages in a turn of its own.
   waking?: boolean;
+  // The first notice in the most recent wake. A failed wake's own turn end cannot retry it in a loop.
+  wakeNotice?: string;
+  // Notices offered to a provider in a turn, until it acknowledges or declines them.
+  delivering?: Set<string>;
   // When the user last sent the session a message or a turn of it ended.
   activeAt: number;
   archived: boolean;
@@ -182,6 +188,8 @@ export class SessionHost {
   private closing = false;
   // How many children each session is starting, which count towards its limit until they run.
   private readonly childStarts = new Map<string, number>();
+  // Recipients waiting for a child slot or for a close already underway.
+  private readonly waitingToResume = new Set<Hosted>();
   // What each session closing as the app quits calls as it ends, by session.
   private readonly ending = new Map<string, () => void>();
 
@@ -330,6 +338,7 @@ export class SessionHost {
       } finally {
         delete hosted.sending;
         this.report(hosted);
+        this.wake(hosted);
       }
     }
     // Once the first message is in, as Claude Code keeps a title only in a transcript it has begun.
@@ -346,6 +355,7 @@ export class SessionHost {
   // It rejects when the app has no such session, or the session's folder or provider is gone or
   // refuses, and the session stays as it was.
   resume(id: string, settings: SessionSettings): Promise<void> {
+    if (this.closing) return Promise.reject(new Error('The app is closing.'));
     const resuming = this.resuming.get(id);
     if (resuming !== undefined) return resuming;
     const hosted = this.sessions.get(id);
@@ -354,9 +364,21 @@ export class SessionHost {
       return Promise.reject(new Error('The app has no such session.'));
     }
     if (!hosted.state.closed) return Promise.resolve();
-    const resumed = this.reopen(hosted, sessionId, settings).finally(() => {
-      this.resuming.delete(id);
-    });
+    if (hosted.parent !== undefined && this.childLimitReached(hosted.parent)) {
+      return Promise.reject(new Error(CHILD_LIMIT_REASON));
+    }
+    const resumed = this.reopen(hosted, sessionId, settings)
+      .then(() => {
+        // A user resuming the session sends their message first. If it carried the notices,
+        // there is no need to open a second turn.
+        setImmediate(() => {
+          this.wake(hosted);
+        });
+      })
+      .finally(() => {
+        this.resuming.delete(id);
+        this.retryWaitingRecipients();
+      });
     this.resuming.set(id, resumed);
     return resumed;
   }
@@ -366,6 +388,7 @@ export class SessionHost {
   async send(id: string, text: string, images: MessageImage[] = []): Promise<void> {
     const session = this.session(id);
     const hostedBefore = this.sessions.get(id);
+    if (hostedBefore !== undefined) delete hostedBefore.wakeNotice;
     const wasRunning = hostedBefore?.state.turnRunning === true;
     const prepared = this.turnContext(hostedBefore, 'message');
     try {
@@ -566,6 +589,7 @@ export class SessionHost {
     hosted.archived = false;
     this.keep(hosted);
     this.report(hosted);
+    this.notifyInbox(hosted);
     for (const child of this.childrenOf(id)) this.unarchive(child.id);
   }
 
@@ -593,6 +617,7 @@ export class SessionHost {
       // A parent's children go with it (ADR-0036).
       ...children.map((child) => this.removeOne(child.id, true)),
     ]);
+    this.retryWaitingRecipients();
   }
 
   // Offers the session's menu, and does what the user chooses once they confirm where it asks:
@@ -660,7 +685,10 @@ export class SessionHost {
     const open = [...this.sessions.values()].filter(
       (hosted) => hosted.session !== undefined && !hosted.state.closed,
     );
-    await Promise.all(open.map((hosted) => this.closeToEnd(hosted)));
+    await Promise.all([
+      Promise.allSettled(this.resuming.values()),
+      ...open.map((hosted) => this.closeToEnd(hosted)),
+    ]);
     await this.texts.settled();
   }
 
@@ -770,6 +798,9 @@ export class SessionHost {
     sessionId: string,
     settings: SessionSettings,
   ): Promise<void> {
+    delete hosted.closedByHost;
+    const cancelled = () =>
+      this.closing || hosted.closedByHost === true || this.sessions.get(hosted.id) !== hosted;
     const provider = this.provider(hosted.provider);
     if (!(await stat(hosted.cwd)).isDirectory()) {
       throw new Error('A session works in a folder.');
@@ -781,8 +812,8 @@ export class SessionHost {
       ? { ...settings, gateway: null, model: null, effort: null }
       : settings;
     const { mode, gateway, model, effort, sandbox } = chosen;
+    if (cancelled()) throw new Error('The session is no longer open.');
     hosted.runs += 1;
-    delete hosted.closedByHost;
     hosted.automation = await this.automation?.bind({
       id: hosted.id,
       cwd: hosted.cwd,
@@ -790,8 +821,8 @@ export class SessionHost {
       sandbox,
     });
     this.followWaiting(hosted);
-    if (this.closing || this.sessions.get(hosted.id) !== hosted) {
-      await hosted.automation?.close(true);
+    if (cancelled()) {
+      await hosted.automation?.close(this.sessions.get(hosted.id) !== hosted);
       throw new Error('The session is no longer open.');
     }
     let session: ProviderSession;
@@ -813,11 +844,14 @@ export class SessionHost {
       hosted.automation?.disconnect();
       throw error;
     }
-    // A session removed from the list while it resumed is closed again.
-    if (this.sessions.get(hosted.id) !== hosted) {
-      await hosted.automation?.close(true);
-      void session.close();
-      throw new Error('The session is no longer on the list.');
+    // Archiving, ending, removing or quitting while the provider was reopening wins.
+    if (cancelled()) {
+      try {
+        await hosted.automation?.close(this.sessions.get(hosted.id) !== hosted);
+      } finally {
+        await session.close();
+      }
+      throw new Error('The session is no longer open.');
     }
     hosted.chosen = chosen;
     hosted.session = session;
@@ -915,6 +949,12 @@ export class SessionHost {
     if (event.type === 'closed') {
       this.ending.get(hosted.id)?.();
       this.ending.delete(hosted.id);
+      delete hosted.delivering;
+      delete hosted.wakeNotice;
+      delete hosted.waking;
+      queueMicrotask(() => {
+        this.retryWaitingRecipients();
+      });
     }
     // What a child's parent hears of the child's turn's end or its close (ADR-0042), unless the host
     // closes the child itself.
@@ -951,7 +991,7 @@ export class SessionHost {
       sentAt: Date.now(),
       report,
     });
-    this.wake(parent);
+    this.notifyInbox(parent);
   }
 
   private isClosing(): boolean {
@@ -1135,15 +1175,8 @@ export class SessionHost {
     if (parent.session === undefined || parent.state.closed) {
       throw new Error('The calling session is not running.');
     }
-    const running = this.childrenOf(owner).filter(
-      (child) => child.session !== undefined && !child.state.closed,
-    );
+    if (this.childLimitReached(owner)) throw new Error(CHILD_LIMIT_REASON);
     const starting = this.childStarts.get(owner) ?? 0;
-    if (running.length + starting >= CHILD_LIMIT) {
-      throw new Error(
-        `A session can have at most ${String(CHILD_LIMIT)} children running at once; end one first.`,
-      );
-    }
     const prompt = request.prompt.trim();
     if (prompt === '') throw new Error('A child needs a first message that says its task.');
     const own = this.settingsOf(parent);
@@ -1177,6 +1210,7 @@ export class SessionHost {
       const left = (this.childStarts.get(owner) ?? 1) - 1;
       if (left > 0) this.childStarts.set(owner, left);
       else this.childStarts.delete(owner);
+      this.retryWaitingRecipients();
     }
     const summary = this.sessions.get(id)?.summary;
     if (summary === undefined) throw new Error('The child left the list as it started.');
@@ -1207,12 +1241,7 @@ export class SessionHost {
 
   // Puts a message in another session's inbox, one of the Sessions list's, and tells that session
   // at once where it is idle.
-  private sendMessage(
-    owner: string,
-    to: string,
-    summary: string,
-    body: string,
-  ): InboxEntry & { to: string; toTitle: string } {
+  private sendMessage(owner: string, to: string, summary: string, body: string): SentMessage {
     const sender = this.caller(owner);
     if (to === owner) throw new Error('A session cannot send a message to itself.');
     const target = this.sessions.get(to);
@@ -1236,13 +1265,71 @@ export class SessionHost {
       body,
       sentAt: Date.now(),
     });
-    this.wake(target);
-    return { ...entryOf(message), to, toTitle: this.titleOf(target) ?? target.provider };
+    this.notifyInbox(target);
+    return {
+      ...entryOf(message),
+      to,
+      toTitle: this.titleOf(target) ?? target.summary?.title ?? target.provider,
+      notified: message.toldAt !== undefined,
+    };
+  }
+
+  // Catch up after the app has installed its toolset and shutdown handlers.
+  deliverPendingInboxes(): void {
+    for (const id of this.inboxes.pendingRecipients()) {
+      const hosted = this.sessions.get(id);
+      if (hosted !== undefined) this.notifyInbox(hosted);
+    }
+  }
+
+  private childLimitReached(parent: string): boolean {
+    const children = this.childrenOf(parent).filter(
+      (child) => this.running(child) || this.resuming.has(child.id),
+    );
+    return children.length + (this.childStarts.get(parent) ?? 0) >= CHILD_LIMIT;
+  }
+
+  private retryWaitingRecipients(): void {
+    for (const hosted of [...this.waitingToResume]) {
+      this.waitingToResume.delete(hosted);
+      this.notifyInbox(hosted);
+    }
+  }
+
+  private notifyInbox(hosted: Hosted): void {
+    if (this.closing || this.sessions.get(hosted.id) !== hosted || !this.listed(hosted)) return;
+    if (this.inboxes.untold(hosted.id).length === 0) return;
+    delete hosted.wakeNotice;
+    if (!hosted.state.closed) {
+      if (hosted.closedByHost === true) this.waitingToResume.add(hosted);
+      else this.wake(hosted);
+      return;
+    }
+    // A resumption already underway will check the inbox when the provider is ready.
+    if (this.resuming.has(hosted.id)) return;
+    if (hosted.parent !== undefined && this.childLimitReached(hosted.parent)) {
+      this.waitingToResume.add(hosted);
+      return;
+    }
+    this.resume(hosted.id, this.settingsOf(hosted)).catch((error: unknown) => {
+      if (
+        !this.closing &&
+        this.sessions.get(hosted.id) === hosted &&
+        !hosted.archived &&
+        !hosted.closedByHost
+      ) {
+        this.apply(hosted, {
+          type: 'error',
+          during: 'inbox-resume',
+          message: error instanceof Error ? error.message : '',
+        });
+      }
+    });
   }
 
   // The session's messages its agent has not been told of, as a notice names them.
   private untold(hosted: Hosted): InboxNotice[] {
-    return this.inboxes.untold(hosted.id).map(noticeOf);
+    return this.inboxes.untold(hosted.id, hosted.delivering).map(noticeOf);
   }
 
   // Marks notices told, and shows them in the session's activity.
@@ -1269,6 +1356,15 @@ export class SessionHost {
     const prepared = prepareContext(hosted?.automation);
     const notices = hosted === undefined ? [] : this.untold(hosted);
     if (hosted === undefined || notices.length === 0) return prepared;
+    const delivering = (hosted.delivering ??= new Set());
+    for (const notice of notices) delivering.add(notice.id);
+    let pending = true;
+    const release = () => {
+      if (!pending) return false;
+      pending = false;
+      for (const notice of notices) delivering.delete(notice.id);
+      return true;
+    };
     const messageId = input === 'message' ? randomUUID() : undefined;
     return {
       ...(messageId === undefined ? {} : { messageId }),
@@ -1277,10 +1373,20 @@ export class SessionHost {
         inboxNotices: notices,
       },
       accepted: (delivered) => {
+        if (!release()) return;
+        if (
+          hosted.delivering !== delivering ||
+          hosted.state.closed ||
+          this.sessions.get(hosted.id) !== hosted
+        ) {
+          prepared?.failed();
+          return;
+        }
         prepared?.accepted(delivered);
         this.told(hosted, notices, messageId);
       },
       failed: () => {
+        if (!release()) return;
         prepared?.failed();
       },
     };
@@ -1291,24 +1397,30 @@ export class SessionHost {
   // takes host context alone. One at a time; what is not taken waits for the next fitting moment.
   private wake(hosted: Hosted): void {
     const { session, state } = hosted;
+    if (this.closing || hosted.archived || hosted.closedByHost) return;
     if (session?.deliverContext === undefined || session.supportsHostContext !== true) return;
     if (this.sessions.get(hosted.id) !== hosted || state.closed || state.turnRunning) return;
     if (hosted.sending === true || hosted.waking === true || openRequests(state).length > 0) return;
-    if (this.inboxes.untold(hosted.id).length === 0) return;
+    const first = this.untold(hosted)[0];
+    if (first === undefined || hosted.wakeNotice === first.id) return;
     const prepared = this.turnContext(hosted, 'wake');
     if (prepared?.context.inboxNotices === undefined) {
       prepared?.failed();
       return;
     }
     hosted.waking = true;
+    hosted.wakeNotice = first.id;
     session.deliverContext(prepared.context, prepared).then(
       () => {
+        if (hosted.session !== session) return;
         delete hosted.waking;
+        this.wake(hosted);
       },
       (error: unknown) => {
-        delete hosted.waking;
         prepared.failed();
-        hosted.automation?.turnEnded();
+        if (hosted.session !== session) return;
+        delete hosted.waking;
+        if (!hosted.state.turnRunning) hosted.automation?.turnEnded();
         console.error('A session could not be told of its new messages:', error);
       },
     );

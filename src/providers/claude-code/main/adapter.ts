@@ -544,6 +544,38 @@ interface Connection {
   done: Promise<void>;
 }
 
+// Claude can acknowledge several inputs together on its reply, or echo one input directly.
+function acknowledgeInput(connection: Connection, message: SDKMessage): void {
+  if (connection.deliveries.size === 0) return;
+  let ids: readonly string[];
+  let failed = false;
+  if (message.type === 'user' && message.uuid) {
+    ids = [message.uuid];
+  } else if (
+    message.type === 'assistant' ||
+    message.type === 'stream_event' ||
+    message.type === 'result'
+  ) {
+    ids =
+      message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : []);
+    if (!ids.length) {
+      const only = connection.contextOnly;
+      if (only === undefined || message.type === 'stream_event') return;
+      // With no input echo, a reply confirms a context-only turn. A bare failure can precede
+      // delivery, for example when the provider cannot resume the conversation.
+      ids = [only];
+      failed = message.type === 'result' && (message.subtype !== 'success' || message.is_error);
+    }
+  } else return;
+  for (const id of ids) {
+    const delivery = connection.deliveries.get(id);
+    if (failed) delivery?.failed();
+    else delivery?.accepted();
+    connection.deliveries.delete(id);
+    if (connection.contextOnly === id) delete connection.contextOnly;
+  }
+}
+
 class ClaudeCodeSession implements ProviderSession {
   readonly supportsHostContext = true;
   readonly id: string;
@@ -1027,17 +1059,7 @@ class ClaudeCodeSession implements ProviderSession {
     let error: string | undefined;
     try {
       for await (const message of connection.query) {
-        if (message.type === 'user' && message.uuid) {
-          connection.deliveries.get(message.uuid)?.accepted();
-          connection.deliveries.delete(message.uuid);
-          if (connection.contextOnly === message.uuid) delete connection.contextOnly;
-        }
-        const taken = connection.contextOnly;
-        if (taken !== undefined && (message.type === 'assistant' || message.type === 'result')) {
-          delete connection.contextOnly;
-          connection.deliveries.get(taken)?.accepted();
-          connection.deliveries.delete(taken);
-        }
+        acknowledgeInput(connection, message);
         if (connection !== this.connection && this.retired.has(connection)) continue;
         // Claude Code also runs turns of its own, as for a background task's notice or an automatic
         // continuation. Each turn opens with its init, and the session follows such a turn until its

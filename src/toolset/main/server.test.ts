@@ -436,6 +436,7 @@ describe('the session tools', () => {
           read: false,
           to,
           toTitle: 'Helper',
+          notified: false,
         };
       },
       inbox: (owner) => {
@@ -592,7 +593,8 @@ describe('the session tools', () => {
       name: 'message_send',
       arguments: { to: 'helper', summary: 'Start now', body: 'Details' },
     });
-    expect(text(sent)).toBe('Sent to Helper (helper): Start now');
+    expect(text(sent)).toBe('Queued in the inbox of Helper (helper): Start now');
+    expect(sent.structuredContent).toMatchObject({ message: { notified: false } });
     const read = await client.callTool({ name: 'message_read', arguments: { messageId: 'm7' } });
     expect(text(read)).toContain('Summary: Done\n\nAll tests pass.');
     expect(sessions.calls).toEqual([

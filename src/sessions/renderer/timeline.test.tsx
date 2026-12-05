@@ -495,4 +495,25 @@ describe('a compaction', () => {
     expect(screen.getByText('Compacted the conversation automatically')).toBeDefined();
     expect(screen.getByText('Compacted the conversation')).toBeDefined();
   });
+
+  // A failed resume to tell a closed session of its new messages (ADR-0047) shows in the window's
+  // words, with the reason the host or the provider gave after them.
+  it('words a failed resume for new messages in the window’s language, before its reason', () => {
+    render(
+      <Timeline
+        state={{
+          ...initialSessionState(),
+          timeline: [
+            { type: 'error', during: 'inbox-resume', message: 'Provider unavailable' },
+            { type: 'error', during: 'inbox-resume' },
+          ],
+        }}
+        agent="Claude Code"
+      />,
+    );
+    screen.getByText(
+      'The session couldn’t be resumed to receive its new messages: Provider unavailable',
+    );
+    screen.getByText('The session couldn’t be resumed to receive its new messages.');
+  });
 });

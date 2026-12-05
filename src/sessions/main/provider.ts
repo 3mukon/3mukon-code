@@ -177,6 +177,13 @@ export interface InboxEntry extends InboxNotice {
   read: boolean;
 }
 
+// The receipt at the time of sending. A summary can reach its agent later than the inbox write.
+export interface SentMessage extends InboxEntry {
+  to: string;
+  toTitle: string;
+  notified: boolean;
+}
+
 // What an agent's session tools reach of the sessions (ADR-0036), which the host implements and the
 // toolset calls with the calling session's own id, from its bound access, never from a model's
 // arguments. Each method rejects, or throws, with the reason in words where the app refuses.
@@ -193,12 +200,7 @@ export interface SessionCoordinator {
   // Ends a child of the session, or the session itself where it is a child.
   end(owner: string, id: string): Promise<CoordinatedSession>;
   // Puts a message in another session's inbox, and gives it back with the receiver's title.
-  send(
-    owner: string,
-    to: string,
-    summary: string,
-    body: string,
-  ): InboxEntry & { to: string; toTitle: string };
+  send(owner: string, to: string, summary: string, body: string): SentMessage;
   // The session's inbox, the newest first, and one message's body, which marks it read.
   inbox(owner: string): InboxEntry[];
   read(owner: string, id: string): InboxEntry & { body: string };

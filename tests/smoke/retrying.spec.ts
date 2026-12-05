@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,9 +9,19 @@ import { answerQuestion, dataFolder, isolatedEnvironment, launchWith, pickFolder
 // A model's service that fails every request to the model with an error 500, which the providers
 // retry, Claude Code's to /v1/messages and Codex's to /v1/responses, and answers anything else with a
 // 404.
-async function failingService(): Promise<{ url: string; close: () => void }> {
+async function failingService(
+  observe?: (body: string) => void,
+): Promise<{ url: string; close: () => void }> {
   const server = createServer((request, response) => {
-    request.resume();
+    if (observe) {
+      let body = '';
+      request.setEncoding('utf8').on('data', (part: string) => {
+        body += part;
+      });
+      request.on('end', () => {
+        observe(body);
+      });
+    } else request.resume();
     const path = request.url?.split('?')[0];
     const failing =
       request.method === 'POST' && (path === '/v1/messages' || path === '/v1/responses');
@@ -98,6 +108,80 @@ const cases = [
       /^Retrying, attempt [1-5] of 5: We’re currently experiencing high demand, which may cause temporary errors\.$/,
   },
 ];
+
+test('a stored inbox message reaches Claude in its original session after app restart without a user prompt', async () => {
+  test.setTimeout(90_000);
+  const data = dataFolder();
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'smoke-inbox-')));
+  const original = 'Start the review';
+  const summary = 'Check the restored inbox receipt';
+  let received = false;
+  const service = await failingService((body) => {
+    received ||= body.includes(original) && body.includes(summary);
+  });
+  try {
+    const first = await launchAgainst(data.path, service.url);
+    try {
+      const page = await first.firstWindow();
+      await pickFolder(first, folder);
+      await page.getByRole('button', { name: 'Add workspace' }).click();
+      await answerQuestion(page, 'Trust');
+      await page.getByRole('button', { name: 'New session' }).click();
+      const main = page.getByRole('main');
+      await main.getByRole('combobox', { name: 'Provider' }).selectOption('claude-code');
+      const composer = main.getByRole('textbox', { name: 'Message' });
+      await composer.fill(original);
+      await composer.press('Enter');
+      await expect(main.getByText(/^Retrying,/)).toBeVisible({ timeout: 30_000 });
+      await expect(main.getByText('Working', { exact: true })).toHaveCount(0, { timeout: 30_000 });
+    } finally {
+      await first.close();
+    }
+    const records = JSON.parse(readFileSync(join(data.path, 'sessions.json'), 'utf8')) as {
+      sessions: { id: string }[];
+    };
+    const recipient = records.sessions[0];
+    if (!recipient) throw new Error('Missing stored session');
+    const inbox = join(data.path, 'session-inbox.json');
+    writeFileSync(
+      inbox,
+      JSON.stringify({
+        messages: [
+          {
+            id: 'pending',
+            from: 'other',
+            fromTitle: 'Reviewer',
+            to: recipient.id,
+            summary,
+            body: 'Details',
+            sentAt: 1,
+          },
+        ],
+      }),
+    );
+    const reopened = await launchAgainst(data.path, service.url);
+    try {
+      await expect.poll(() => received, { timeout: 30_000 }).toBe(true);
+      await expect
+        .poll(
+          () => {
+            const stored = JSON.parse(readFileSync(inbox, 'utf8')) as {
+              messages: { toldAt?: number; readAt?: number }[];
+            };
+            return stored.messages[0];
+          },
+          { timeout: 30_000 },
+        )
+        .toMatchObject({ id: 'pending', to: recipient.id, toldAt: expect.any(Number) });
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    service.close();
+    data.remove();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
 
 for (const { provider, id, notice } of cases) {
   test(`a session says under Working which retry ${provider} makes of a request that failed, and why, until the turn ends`, async () => {

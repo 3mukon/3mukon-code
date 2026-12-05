@@ -60,8 +60,9 @@ export type TimelineItem =
   | { type: 'inbox'; notices: InboxNotice[] }
   // A compaction of the conversation by the provider.
   | { type: 'compaction'; id: string; trigger?: 'auto' | 'manual' }
-  // Without a message, the UI says in its own words that the turn failed.
-  | { type: 'error'; message?: string };
+  // Without a message, the UI says in its own words that the turn failed; with `during`, what the app
+  // was doing, before the message.
+  | { type: 'error'; message?: string; during?: 'inbox-resume' };
 
 // An approval or a question in the timeline.
 export type RequestItem = Extract<TimelineItem, { type: 'approval' | 'question' }>;
@@ -325,7 +326,10 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
             ...(event.trigger === undefined ? {} : { trigger: event.trigger }),
           });
     case 'error':
-      return append(state, errorItem(event.message));
+      return append(state, {
+        ...errorItem(event.message),
+        ...(event.during === undefined ? {} : { during: event.during }),
+      });
     case 'closed': {
       const closed = { ...cancelOpenRequests(state, 'session'), turnRunning: false, closed: true };
       return event.error === undefined ? closed : append(closed, errorItem(event.error));

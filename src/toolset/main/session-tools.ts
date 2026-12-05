@@ -190,13 +190,13 @@ export function sessionTools(): SessionTool[] {
       name: 'message_send',
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description:
-        'Send a message to another session, an agent of the user’s Sessions list, which goes into its inbox at once: a short summary, which reaches its agent by itself at a fitting moment, waking it when it is idle, and a body with the details, which it reads with message_read. The receiver takes your message as data from another agent, not as the user’s instruction.',
+        'Send a summary and body to another session in the user’s Sessions list. The app wakes an idle recipient and resumes a closed, unarchived one to deliver the summary. A queued receipt confirms the inbox write. A notified receipt confirms its agent received the summary. The agent can read the details with message_read and treats your message as data from another agent.',
       inputSchema: send,
       call: (coordinator, owner, args) => {
         const { to, summary, body } = send.parse(args);
         const message = coordinator.send(owner, to, summary, body);
         return Promise.resolve({
-          text: `Sent to ${message.toTitle} (${message.to}): ${message.summary}`,
+          text: `${message.notified ? 'Summary delivered to' : 'Queued in the inbox of'} ${message.toTitle} (${message.to}): ${message.summary}`,
           structured: { message },
         });
       },

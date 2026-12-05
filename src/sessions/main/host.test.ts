@@ -1071,6 +1071,7 @@ describe('SessionHost coordination', () => {
       fromTitle: 'Write the tests',
       summary: 'Tests written',
       read: false,
+      notified: true,
     });
     const [context] = claude.sessions[0]?.deliverContext.mock.calls[0] ?? [];
     expect(context?.inboxNotices).toEqual([
@@ -1255,6 +1256,30 @@ describe('SessionHost coordination', () => {
     expect(context?.inboxNotices?.map((notice) => notice.summary)).toEqual(['Done', 'Also']);
   });
 
+  it('keeps a refused wake pending without starting the same failed turn repeatedly', async () => {
+    const { host, claude, parent, emit, coordinator } = await withParent();
+    const child = await coordinator.start(parent, { prompt: 'Review' });
+    emit({ type: 'turn-ended', outcome: 'completed' });
+    await tick();
+    const session = claude.sessions[0];
+    session?.deliverContext.mockImplementation((_context, delivery) => {
+      emit({ type: 'turn-started' });
+      delivery.failed();
+      emit({ type: 'turn-ended', outcome: 'failed', error: 'Usage limit' });
+      return Promise.resolve();
+    });
+    const sent = coordinator.send(child.id, parent, 'Done', 'Details');
+    await tick();
+    expect(session?.deliverContext).toHaveBeenCalledOnce();
+    expect(sent.notified).toBe(false);
+    await host.send(parent, 'Continue');
+    const call = session?.send.mock.calls.at(-1);
+    expect(call?.[2]?.inboxNotices?.map((notice) => notice.id)).toEqual([sent.id]);
+    call?.[3]?.accepted();
+    expect(coordinator.notices(parent)).toBeUndefined();
+    await host.closeAll();
+  });
+
   it('refuses a message to itself, to a session not in the list, or out of bounds', async () => {
     const { coordinator, parent } = await withParent();
     const child = await coordinator.start(parent, { prompt: 'Write the tests' });
@@ -1307,6 +1332,169 @@ describe('SessionHost coordination', () => {
     );
     expect(later.list().sessions.find((one) => one.id === child.id)?.parent).toBe(parent);
     expect(later.coordinator().mayStart(child.id)).toBe(false);
+  });
+
+  it('resumes an unrelated closed recipient once and delivers both summaries without a user message', async () => {
+    const claude = fakeProvider('claude-code');
+    const inboxes = new SessionInboxes(memoryInboxStorage());
+    const host = new SessionHost(
+      [claude.provider],
+      memoryRecords([kept()]).records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    const sender = await host.start('claude-code', { cwd: folder('web') });
+    const coordinator = host.coordinator();
+    const first = coordinator.send(sender, 'kept', 'Continue the review', 'Details');
+    const second = coordinator.send(sender, 'kept', 'One more item', 'More details');
+    expect(first).toMatchObject({ notified: false });
+    await vi.waitFor(() => {
+      expect(inboxes.untold('kept')).toEqual([]);
+    });
+    expect(claude.resumed).toEqual([
+      expect.objectContaining({ sessionId: 'claude-9', ...keptSettings }),
+    ]);
+    const recipient = claude.sessions[1];
+    expect(recipient?.send).not.toHaveBeenCalled();
+    expect(recipient?.deliverContext).toHaveBeenCalledOnce();
+    expect(
+      recipient?.deliverContext.mock.calls[0]?.[0].inboxNotices?.map((notice) => notice.id),
+    ).toEqual([first.id, second.id]);
+    expect(inboxes.get('kept', first.id)?.readAt).toBeUndefined();
+    await host.closeAll();
+  });
+
+  it('recovers untold messages on startup, leaving archived, already notified and empty sessions closed', async () => {
+    const claude = fakeProvider('claude-code');
+    const records = memoryRecords([
+      kept(),
+      kept({ id: 'archived', archived: true }),
+      kept({ id: 'told' }),
+      kept({ id: 'empty' }),
+    ]);
+    const inboxes = new SessionInboxes(memoryInboxStorage());
+    for (const to of ['kept', 'archived', 'told']) {
+      const msg = inboxes.send({
+        from: 'other',
+        fromTitle: 'Other',
+        to,
+        summary: 'Review',
+        body: 'Details',
+        sentAt: 5,
+      });
+      if (to === 'told') inboxes.told(to, [msg.id]);
+    }
+    const host = new SessionHost(
+      [claude.provider],
+      records.records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    host.deliverPendingInboxes();
+    await vi.waitFor(() => {
+      expect(inboxes.untold('kept')).toEqual([]);
+    });
+    expect(claude.resumed).toHaveLength(1);
+    expect(inboxes.untold('archived')).toHaveLength(1);
+    expect(host.list().sessions.find((one) => one.id === 'empty')?.status).toBe('closed');
+    await host.closeAll();
+  });
+
+  it('keeps a failed resume pending and retries it with the next incoming message', async () => {
+    const claude = fakeProvider('claude-code');
+    const resume = vi
+      .spyOn(claude.provider, 'resume')
+      .mockRejectedValueOnce(new Error('Provider unavailable'));
+    const inboxes = new SessionInboxes(memoryInboxStorage());
+    const host = new SessionHost(
+      [claude.provider],
+      memoryRecords([kept()]).records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    const sender = await host.start('claude-code', { cwd: folder('web') });
+    host.coordinator().send(sender, 'kept', 'First', 'Details');
+    await vi.waitFor(() => {
+      expect(host.snapshot('kept')?.state.timeline).toContainEqual({
+        type: 'error',
+        during: 'inbox-resume',
+        message: 'Provider unavailable',
+      });
+    });
+    expect(inboxes.untold('kept')).toHaveLength(1);
+    expect(resume).toHaveBeenCalledTimes(1);
+    host.coordinator().send(sender, 'kept', 'Second', 'More details');
+    await vi.waitFor(() => {
+      expect(inboxes.untold('kept')).toEqual([]);
+    });
+    expect(resume).toHaveBeenCalledTimes(2);
+    expect(
+      claude.sessions[1]?.deliverContext.mock.calls[0]?.[0].inboxNotices?.map((n) => n.summary),
+    ).toEqual(['First', 'Second']);
+    await host.closeAll();
+  });
+
+  it.each(['archive', 'remove', 'quit'] as const)(
+    'cancels an inbox resume when %s occurs while the provider is opening',
+    async (action) => {
+      const claude = fakeProvider('claude-code');
+      const gate = Promise.withResolvers<undefined>();
+      const open = claude.provider.resume.bind(claude.provider);
+      const resume = vi
+        .spyOn(claude.provider, 'resume')
+        .mockImplementation(async (options, listener) => {
+          await gate.promise;
+          return open(options, listener);
+        });
+      const inboxes = new SessionInboxes(memoryInboxStorage());
+      const host = new SessionHost(
+        [claude.provider],
+        memoryRecords([kept()]).records,
+        memoryTextStorage(),
+        undefined,
+        inboxes,
+      );
+      const sender = await host.start('claude-code', { cwd: folder('web') });
+      host.coordinator().send(sender, 'kept', 'Pending', 'Details');
+      await vi.waitFor(() => {
+        expect(resume).toHaveBeenCalledOnce();
+      });
+      const closing = action === 'quit' ? host.closeAll() : host[action]('kept');
+      if (action === 'quit') {
+        await vi.waitFor(() => {
+          expect(claude.closed).toContain('claude-code-1');
+        });
+      }
+      gate.resolve(undefined);
+      await closing;
+      await vi.waitFor(() => {
+        expect(claude.closed).toContain('claude-9');
+      });
+      expect(claude.sessions[1]?.deliverContext).not.toHaveBeenCalled();
+      expect(inboxes.untold('kept')).toHaveLength(action === 'remove' ? 0 : 1);
+      expect(host.snapshot('kept')?.state.closed).toBe(action === 'remove' ? undefined : true);
+      await host.closeAll();
+    },
+  );
+
+  it('resumes a closed child when a sibling frees a slot, including when removed', async () => {
+    const { host, coordinator, parent, claude } = await withParent();
+    const first = await coordinator.start(parent, { prompt: 'First' });
+    await coordinator.end(parent, first.id);
+    const siblings = await Promise.all(
+      Array.from({ length: 8 }, () => coordinator.start(parent, { prompt: 'Review' })),
+    );
+    coordinator.send(parent, first.id, 'Continue', 'Details');
+    expect(claude.resumed).toHaveLength(0);
+    await host.remove(siblings[0]?.id ?? '');
+    await vi.waitFor(() => {
+      expect(host.snapshot(first.id)?.state.timeline.at(-1)).toMatchObject({ type: 'inbox' });
+    });
+    expect(claude.resumed).toHaveLength(1);
+    await host.closeAll();
   });
 });
 

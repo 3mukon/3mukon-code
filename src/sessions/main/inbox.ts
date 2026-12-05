@@ -105,11 +105,21 @@ export class SessionInboxes {
     return this.messages.find((message) => message.to === to && message.id === id);
   }
 
+  // Recipients to revisit at startup, including messages queued by earlier app versions.
+  pendingRecipients(): Set<string> {
+    return new Set(
+      this.messages.filter((message) => message.toldAt === undefined).map((message) => message.to),
+    );
+  }
+
   // The messages the session's agent has not been told of, the oldest first, as many as a notice
   // names.
-  untold(to: string): InboxMessage[] {
+  untold(to: string, delivering?: ReadonlySet<string>): InboxMessage[] {
     return this.messages
-      .filter((message) => message.to === to && message.toldAt === undefined)
+      .filter(
+        (message) =>
+          message.to === to && message.toldAt === undefined && !delivering?.has(message.id),
+      )
       .sort((left, right) => left.sentAt - right.sentAt)
       .slice(0, MESSAGE_LIMITS.notice);
   }
