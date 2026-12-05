@@ -39,6 +39,7 @@ import type {
   Provider,
   ProviderSession,
   SentMessage,
+  SentNext,
   SessionAutomation,
   SessionAutomationHost,
   SessionCoordinator,
@@ -1270,8 +1271,33 @@ export class SessionHost {
       ...entryOf(message),
       to,
       toTitle: this.titleOf(target) ?? target.summary?.title ?? target.provider,
-      notified: message.toldAt !== undefined,
+      next: this.nextFor(target, message),
     };
+  }
+
+  // What happens next to a message just put in the session's inbox, as its sender's receipt says:
+  // told already, where a provider accepts at once; being told in a turn the app offered it in; told
+  // as the session's running turn, its wake or the message it is sending ends; or at its next turn,
+  // where the app cannot tell it sooner, as while it waits for the user's answer, where its provider
+  // takes no turn of the app's own, or after a wake that failed; and for a closed session, resuming,
+  // or waiting for a free child slot.
+  private nextFor(target: Hosted, message: InboxMessage): SentNext {
+    if (message.toldAt !== undefined) return 'told';
+    if (target.delivering?.has(message.id) === true) return 'telling';
+    if (target.state.closed) {
+      if (this.resuming.has(target.id)) return 'resuming';
+      return this.waitingToResume.has(target) ? 'waiting-for-slot' : 'next-turn';
+    }
+    const { session } = target;
+    const tellable =
+      session?.deliverContext !== undefined &&
+      session.supportsHostContext === true &&
+      target.closedByHost !== true;
+    const busy =
+      target.state.turnRunning ||
+      target.sending === true ||
+      (target.waking === true && (target.delivering?.size ?? 0) > 0);
+    return tellable && busy ? 'after-turn' : 'next-turn';
   }
 
   // Catch up after the app has installed its toolset and shutdown handlers.

@@ -177,11 +177,19 @@ export interface InboxEntry extends InboxNotice {
   read: boolean;
 }
 
-// The receipt at the time of sending. A summary can reach its agent later than the inbox write.
+// What happens next to a message just sent, as its receipt says (ADR-0047): its agent has been told;
+// the app is telling it now; it is told when its current turn ends, or at the session's next turn,
+// where the app cannot tell it sooner; or its closed session is resuming to tell it, or resumes once
+// its parent has a free child slot.
+export type SentNext =
+  'told' | 'telling' | 'after-turn' | 'next-turn' | 'resuming' | 'waiting-for-slot';
+
+// The receipt at the time of sending, which says what happens next to the message, since a summary
+// usually reaches its agent after the call returns.
 export interface SentMessage extends InboxEntry {
   to: string;
   toTitle: string;
-  notified: boolean;
+  next: SentNext;
 }
 
 // What an agent's session tools reach of the sessions (ADR-0036), which the host implements and the

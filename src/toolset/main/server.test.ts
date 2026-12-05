@@ -436,7 +436,7 @@ describe('the session tools', () => {
           read: false,
           to,
           toTitle: 'Helper',
-          notified: false,
+          next: 'after-turn',
         };
       },
       inbox: (owner) => {
@@ -593,8 +593,10 @@ describe('the session tools', () => {
       name: 'message_send',
       arguments: { to: 'helper', summary: 'Start now', body: 'Details' },
     });
-    expect(text(sent)).toBe('Queued in the inbox of Helper (helper): Start now');
-    expect(sent.structuredContent).toMatchObject({ message: { notified: false } });
+    expect(text(sent)).toBe(
+      'Queued in the inbox of Helper (helper): Start now\nIts agent is told when its current turn ends. Any reply reaches you by itself.',
+    );
+    expect(sent.structuredContent).toMatchObject({ message: { next: 'after-turn' } });
     const read = await client.callTool({ name: 'message_read', arguments: { messageId: 'm7' } });
     expect(text(read)).toContain('Summary: Done\n\nAll tests pass.');
     expect(sessions.calls).toEqual([

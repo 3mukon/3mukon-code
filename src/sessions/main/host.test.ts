@@ -10,7 +10,13 @@ import type {
   SessionSettings,
 } from '../shared/sessions';
 import { SessionHost, type SessionsMenuUi } from './host';
-import type { Provider, ProviderSession, ResumeOptions, SessionEventListener } from './provider';
+import type {
+  HostContextDelivery,
+  Provider,
+  ProviderSession,
+  ResumeOptions,
+  SessionEventListener,
+} from './provider';
 import { SessionRecords, type SessionRecord } from './records';
 import { memoryInboxStorage, SessionInboxes } from './inbox';
 import { memoryTextStorage, type TextStorage } from './texts';
@@ -1071,7 +1077,7 @@ describe('SessionHost coordination', () => {
       fromTitle: 'Write the tests',
       summary: 'Tests written',
       read: false,
-      notified: true,
+      next: 'told',
     });
     const [context] = claude.sessions[0]?.deliverContext.mock.calls[0] ?? [];
     expect(context?.inboxNotices).toEqual([
@@ -1256,6 +1262,41 @@ describe('SessionHost coordination', () => {
     expect(context?.inboxNotices?.map((notice) => notice.summary)).toEqual(['Done', 'Also']);
   });
 
+  // A receipt says what happens next to the message as the call returns, since a provider usually
+  // takes the app's turn after it (ADR-0047).
+  it('says in each receipt what happens next to the message', async () => {
+    const { claude, coordinator, parent, emit } = await withParent();
+    const child = await coordinator.start(parent, { prompt: 'Write the tests' });
+    const lead = claude.sessions[0];
+    if (lead === undefined) throw new Error('no session');
+    const send = (summary: string) => coordinator.send(child.id, parent, summary, 'Details').next;
+    // The lead's first turn still runs: its agent is told as the turn ends.
+    expect(send('While busy')).toBe('after-turn');
+    emit({ type: 'turn-ended', outcome: 'completed' });
+    await tick();
+    emit({ type: 'turn-ended', outcome: 'completed' });
+    await tick();
+    // Idle, with a provider that takes the app's turn at once.
+    expect(send('Told')).toBe('told');
+    emit({ type: 'turn-ended', outcome: 'completed' });
+    await tick();
+    // A provider that takes it later, as the adapters do.
+    let delivery: HostContextDelivery | undefined;
+    lead.deliverContext.mockImplementation((_context, given) => {
+      delivery = given;
+      return Promise.resolve();
+    });
+    expect(send('Telling')).toBe('telling');
+    delivery?.accepted();
+    await tick();
+    // A wake that fails leaves the message for the session's next turn.
+    lead.deliverContext.mockImplementation((_context, given) => {
+      given.failed();
+      return Promise.resolve();
+    });
+    expect(send('Later')).toBe('next-turn');
+  });
+
   it('keeps a refused wake pending without starting the same failed turn repeatedly', async () => {
     const { host, claude, parent, emit, coordinator } = await withParent();
     const child = await coordinator.start(parent, { prompt: 'Review' });
@@ -1271,7 +1312,7 @@ describe('SessionHost coordination', () => {
     const sent = coordinator.send(child.id, parent, 'Done', 'Details');
     await tick();
     expect(session?.deliverContext).toHaveBeenCalledOnce();
-    expect(sent.notified).toBe(false);
+    expect(sent.next).toBe('next-turn');
     await host.send(parent, 'Continue');
     const call = session?.send.mock.calls.at(-1);
     expect(call?.[2]?.inboxNotices?.map((notice) => notice.id)).toEqual([sent.id]);
@@ -1348,7 +1389,8 @@ describe('SessionHost coordination', () => {
     const coordinator = host.coordinator();
     const first = coordinator.send(sender, 'kept', 'Continue the review', 'Details');
     const second = coordinator.send(sender, 'kept', 'One more item', 'More details');
-    expect(first).toMatchObject({ notified: false });
+    expect(first.next).toBe('resuming');
+    expect(second.next).toBe('resuming');
     await vi.waitFor(() => {
       expect(inboxes.untold('kept')).toEqual([]);
     });
@@ -1487,7 +1529,7 @@ describe('SessionHost coordination', () => {
     const siblings = await Promise.all(
       Array.from({ length: 8 }, () => coordinator.start(parent, { prompt: 'Review' })),
     );
-    coordinator.send(parent, first.id, 'Continue', 'Details');
+    expect(coordinator.send(parent, first.id, 'Continue', 'Details').next).toBe('waiting-for-slot');
     expect(claude.resumed).toHaveLength(0);
     await host.remove(siblings[0]?.id ?? '');
     await vi.waitFor(() => {

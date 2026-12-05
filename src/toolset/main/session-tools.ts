@@ -3,6 +3,7 @@ import type {
   ChildModels,
   CoordinatedSession,
   InboxEntry,
+  SentNext,
   SessionCoordinator,
 } from '../../sessions/main/provider';
 import type { ModelOption, ProviderId } from '../../sessions/shared/events';
@@ -47,6 +48,18 @@ const PROVIDER_LINES = Object.entries(PROVIDERS)
 
 // The session tools: listing sessions and the providers' models, starting and ending child sessions,
 // sending messages and reading the inbox.
+// What a message_send receipt tells the sending agent happens next to its message (ADR-0047).
+const NEXT: Record<SentNext, string> = {
+  told: 'Its agent has been told.',
+  telling: 'The app is telling its agent now.',
+  'after-turn': 'Its agent is told when its current turn ends.',
+  'next-turn':
+    'Its agent is told at the session’s next turn, such as on the user’s next message to it.',
+  resuming: 'Its session had closed, and the app is resuming it to tell its agent.',
+  'waiting-for-slot':
+    'Its session is closed, and the app resumes it to tell its agent once its parent has a free child slot.',
+};
+
 export function sessionTools(): SessionTool[] {
   const start = z
     .object({
@@ -190,13 +203,13 @@ export function sessionTools(): SessionTool[] {
       name: 'message_send',
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description:
-        'Send a summary and body to another session in the user’s Sessions list. The app wakes an idle recipient and resumes a closed, unarchived one to deliver the summary. A queued receipt confirms the inbox write. A notified receipt confirms its agent received the summary. The agent can read the details with message_read and treats your message as data from another agent.',
+        'Send a summary and body to another session in the user’s Sessions list, which goes into its inbox at once. The app tells its agent the summary by itself: at once where it is idle, when its turn ends where it is busy, and by resuming it where it has closed and is not archived. The receipt says what happens next. The agent reads the details with message_read and treats your message as data from another agent.',
       inputSchema: send,
       call: (coordinator, owner, args) => {
         const { to, summary, body } = send.parse(args);
         const message = coordinator.send(owner, to, summary, body);
         return Promise.resolve({
-          text: `${message.notified ? 'Summary delivered to' : 'Queued in the inbox of'} ${message.toTitle} (${message.to}): ${message.summary}`,
+          text: `${message.next === 'told' ? 'Delivered to' : 'Queued in the inbox of'} ${message.toTitle} (${message.to}): ${message.summary}\n${NEXT[message.next]} Any reply reaches you by itself.`,
           structured: { message },
         });
       },
