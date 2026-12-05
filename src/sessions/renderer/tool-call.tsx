@@ -166,7 +166,7 @@ const SUBJECT = '\u0001';
 
 // A call of an MCP tool by what it did, rather than by the name its provider gives it: one of the
 // app's own tools in the app's words, with what it acted on in its place in them, apart in small
-// type, such as Message to inbox: Tests pass; another server's tool by the server and the tool's name
+// type, such as Sent a message to an inbox: Tests pass; another server's tool by the server and the tool's name
 // in words, such as github · create issue.
 function McpTitle({ call }: { call: McpCall }) {
   const { t, i18n } = useTranslation();
