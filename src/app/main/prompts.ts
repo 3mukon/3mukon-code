@@ -65,9 +65,7 @@ function cancelWhenGone(contents: WebContents): void {
       prompt.resolve(prompt.cancelled);
     }
   };
-  contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) cancel();
-  });
+  contents.on('did-navigate', cancel);
   contents.on('render-process-gone', cancel);
   contents.once('destroyed', cancel);
 }

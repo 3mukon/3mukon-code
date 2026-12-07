@@ -214,6 +214,12 @@ it('binds browser views only for the trusted presentation page and cleans them u
     false,
     true,
   );
+  expect(stop).not.toHaveBeenCalled();
+  expect(disconnectBrowser).not.toHaveBeenCalled();
+  invoke('browser:bind', first.event, 'a', 'shown', tab);
+  expect(browserBind).toHaveBeenCalledTimes(2);
+
+  first.contents.emit('did-navigate', {}, page);
   expect(stop).toHaveBeenCalledOnce();
   expect(disconnectBrowser).toHaveBeenCalledExactlyOnceWith(1);
   expect(invoke('browser:bind', first.event, 'a', 'shown', tab)).toMatchObject({
@@ -298,6 +304,7 @@ it.each(['navigation', 'renderer-loss', 'destruction'])(
     invoke('automation:subscribe', second.event, 'b', 'second');
     first.contents.emit('did-start-navigation', {}, page, true, true);
     first.contents.emit('did-start-navigation', {}, page, false, false);
+    first.contents.emit('did-start-navigation', {}, page, false, true);
     expect(stops[0]).not.toHaveBeenCalled();
     const event = {
       epoch: 'epoch',
@@ -311,7 +318,7 @@ it.each(['navigation', 'renderer-loss', 'destruction'])(
       event,
     });
     expect(second.contents.send).not.toHaveBeenCalled();
-    if (loss === 'navigation') first.contents.emit('did-start-navigation', {}, page, false, true);
+    if (loss === 'navigation') first.contents.emit('did-navigate', {}, page);
     else first.contents.emit(loss === 'renderer-loss' ? 'render-process-gone' : 'destroyed');
     expect(stops[0]).toHaveBeenCalledOnce();
     expect(stops[1]).not.toHaveBeenCalled();

@@ -319,9 +319,7 @@ export function serveBridge({
       const lost = () => {
         subscriptions.release(contents.id);
       };
-      contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
-        if (mainFrame && !inPlace) lost();
-      });
+      contents.on('did-navigate', lost);
       contents.on('render-process-gone', lost);
       contents.once('destroyed', () => {
         lost();
@@ -346,9 +344,7 @@ export function serveBridge({
       stops.clear();
       browserViews.disconnect(pageId);
     };
-    contents.on('did-start-navigation', (event) => {
-      if (event.isMainFrame && !event.isSameDocument) lost();
-    });
+    contents.on('did-navigate', lost);
     contents.on('render-process-gone', lost);
     contents.once('destroyed', () => {
       browserPages.delete(pageId);
@@ -470,9 +466,8 @@ export function serveBridge({
             presentations.disconnect();
           }
         };
-        contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
-          if (mainFrame && !inPlace) lost();
-        });
+        // The window intercepts link navigations. Its page keeps its epoch until a new document commits.
+        contents.on('did-navigate', lost);
         contents.on('render-process-gone', lost);
         contents.once('destroyed', () => {
           presentationWindows.delete(contents.id);

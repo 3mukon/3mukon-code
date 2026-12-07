@@ -1,10 +1,70 @@
 import { expect, test } from '@playwright/test';
 import { z } from 'zod';
 import { channels } from '../../src/app/shared/bridge';
-import type { Artifact, PresentationRendererMessage } from '../../src/panels/shared/presentation';
+import type {
+  Artifact,
+  PresentationBridge,
+  PresentationRendererMessage,
+} from '../../src/panels/shared/presentation';
 import { initialSessionState } from '../../src/sessions/shared/session-state';
 import { AutomationBroker } from '../../src/toolset/main/broker';
 import { withApp } from './app';
+
+test('the panel host still answers the same page after the window blocks a document link', async () => {
+  await withApp(async (app) => {
+    const window = await app.firstWindow();
+    await window.getByRole('heading', { name: 'Sessions' }).waitFor();
+    const page = await window.evaluateHandle(() => {
+      const { bridge } = globalThis as unknown as { bridge: { presentations: PresentationBridge } };
+      const epoch = 'test-page';
+      let lastAnswer = '';
+      bridge.presentations.onMessage((message) => {
+        if (message.kind === 'show-answer' && message.epoch === epoch)
+          lastAnswer = message.requestId;
+      });
+      bridge.presentations.send({ kind: 'snapshot', epoch, sessionPanels: [], presentations: [] });
+      return {
+        // The host answers Show even for a missing presentation, so no provider session is needed.
+        show: (requestId: string) => {
+          bridge.presentations.send({
+            kind: 'show',
+            epoch,
+            requestId,
+            owner: 'session',
+            presentationId: 'missing',
+          });
+        },
+        lastAnswer: () => lastAnswer,
+      };
+    });
+    const expectAnswer = async (id: string) => {
+      await page.evaluate((page, id) => {
+        page.show(id);
+      }, id);
+      await expect.poll(() => page.evaluate((page) => page.lastAnswer())).toBe(id);
+    };
+    await expectAnswer('before-link');
+
+    const blocked = await app.evaluate(async ({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+      if (!contents) throw Error('No app window');
+      const intercepted = new Promise<boolean>((resolve) => {
+        contents.once('will-navigate', (event) => {
+          resolve(event.defaultPrevented);
+        });
+      });
+      await contents.executeJavaScript(`
+        const link = document.createElement('a');
+        link.href = './guide.md';
+        document.body.append(link);
+        link.click();
+      `);
+      return intercepted;
+    });
+    expect(blocked).toBe(true);
+    await expectAnswer('after-link');
+  }, '--lang=en-US');
+});
 
 // A real window and preload over synthetic session/presentation IPC. The Node contract suite joins
 // the real host and renderer; here the window's focus, activity and visible Show answers are tested

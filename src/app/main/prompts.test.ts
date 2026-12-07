@@ -65,13 +65,18 @@ describe('windowPrompts', () => {
   });
 
   it('cancels what the page was asked once it loads anew or goes, and asks nothing of a window that is gone', async () => {
-    const { prompts, emitter } = fakeWindow();
+    const { prompts, contents, emitter, lastSent } = fakeWindow();
     const menu = prompts.menu([{ id: 'archive', label: 'Archive' }]);
+    const menuId = lastSent().id;
     const question = prompts.ask(remove);
-    // A move within the page cancels nothing.
     emitter.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
     emitter.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-    expect(await menu).toBeNull();
+    answerPrompt(contents, menuId, 'archive');
+    expect(await menu).toBe('archive');
+
+    const nextMenu = prompts.menu([{ id: 'archive', label: 'Archive' }]);
+    emitter.emit('did-navigate');
+    expect(await nextMenu).toBeNull();
     expect(await question).toBe('cancel');
 
     const later = prompts.ask(remove);
