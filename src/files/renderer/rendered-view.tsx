@@ -59,7 +59,7 @@ export function RenderedView({ bridge, path, format, text, onOpenFile }: Rendere
   return (
     <div className="h-full min-h-0 overflow-auto px-5 py-4">
       {parsed.kind === 'markdown' && (
-        <article className="max-w-[46rem] text-[13px]/[1.65] text-ink select-text">
+        <article className="text-[13px]/[1.65] text-ink select-text">
           <Markdown
             text={text}
             image={image}

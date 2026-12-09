@@ -27,7 +27,11 @@ test('files of common formats open rendered, with a toggle to their raw text, an
       '```ts\nconst answer = 42;\n```',
       '    indented first line\n    indented second line',
       '> A quote with `nested code`.',
-      '| Name | Value |\n| --- | --- |\n| `example` | Paper |',
+      [
+        '| Source | Format | Options | Output | Notes |',
+        '| --- | --- | --- | --- | --- |',
+        '| `sourceIdentifier` | `formatIdentifier` | `renderingOptions` | `outputDefinition` | `documentRevision` |',
+      ].join('\n'),
     ].join('\n\n'),
   );
   writeFileSync(join(folder, 'table.csv'), 'Name,Value\nExample,Paper\n');
@@ -63,6 +67,21 @@ test('files of common formats open rendered, with a toggle to their raw text, an
         'src',
         /^data:image\/png;base64,/,
       );
+      // The table fits the whole panel. In a split it scrolls far enough to reach the last column.
+      const tableViewport = readme.getByRole('table').locator('..');
+      const tableOverflows = () =>
+        tableViewport.evaluate(
+          (box: { scrollWidth: number; clientWidth: number }) => box.scrollWidth > box.clientWidth,
+        );
+      await expect.poll(tableOverflows).toBe(false);
+      await readme.focus();
+      await window.keyboard.press('Meta+d');
+      await expect.poll(tableOverflows).toBe(true);
+      const lastColumn = readme.getByRole('columnheader', { name: 'Notes' });
+      await lastColumn.scrollIntoViewIfNeeded();
+      await expect(lastColumn).toBeInViewport({ ratio: 0.99 });
+      await window.keyboard.press('Meta+w');
+      await expect.poll(tableOverflows).toBe(false);
       const blocks = readme.locator('article pre > code');
       await expect(blocks).toHaveCount(4);
       for (const appearance of ['light', 'dark'] as const) {

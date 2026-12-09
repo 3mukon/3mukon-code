@@ -82,7 +82,7 @@ function ArtifactContent({ artifact }: { artifact: Artifact }) {
     case 'markdown':
       return (
         <div className="h-full min-h-0 overflow-auto px-5 py-4">
-          <article className="max-w-[46rem] text-[13px]/[1.65] text-ink select-text">
+          <article className="text-[13px]/[1.65] text-ink select-text">
             <Markdown text={artifact.text} document />
           </article>
         </div>
