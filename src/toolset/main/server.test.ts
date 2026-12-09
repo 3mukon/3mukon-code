@@ -100,9 +100,12 @@ describe('the toolset', () => {
     }
     expect(client.getInstructions()).toContain('rather than a subagent of your own');
     // A browser's own pages and other apps go to the computer tools, not to the shell's scripting,
-    // and an agent checks what they can do before it gives up.
+    // and an agent checks what they can do before it gives up; a site in Chrome stays in a tab of the
+    // browser tools' own, and an action sent without a check is looked at before it is repeated.
     for (const words of [
-      'Chrome’s own windows and its chrome:// pages',
+      'Chrome’s own pages, such as chrome://settings',
+      'the browser tools reach only tabs they opened, never the user',
+      'so that nothing is clicked, submitted or sent twice',
       'rather than AppleScript or other UI scripting from your shell',
       'need full access, which only the user can give',
       'before telling the user that something in a browser or another app cannot be done',

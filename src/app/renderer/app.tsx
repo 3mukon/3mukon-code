@@ -868,6 +868,7 @@ export function App({ bridge }: { bridge: Bridge }) {
                     />
                     <GrantsLine
                       grants={automation.get(sessionId)?.grants ?? []}
+                      resources={automation.get(sessionId)?.resources ?? []}
                       onEnd={(grantId) => endGrant(sessionId, grantId)()}
                     />
                   </>

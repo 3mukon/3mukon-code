@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Frame, Outcome, TargetRef, TargetSummary } from '../../sessions/shared/automation';
 import type {
+  BrowserLoadError,
   BrowserTabCommand,
   BrowserTabRef,
   BrowserTabState,
@@ -37,6 +38,13 @@ const BLANK: PageState = {
 const okay = (): Outcome<null> => ({ status: 'verified', value: null });
 const cancelled = (): Outcome<never> => ({ status: 'cancelled-before-dispatch', effects: 'none' });
 export type BrowserIncident = DialogKind | 'popup-activated' | 'target-activated';
+// Where a navigation left an owned tab's page and what it is called, with the error it met where the
+// page did not load.
+export interface NavigatedPage {
+  address: string | null;
+  title: string;
+  loadError?: BrowserLoadError;
+}
 
 export interface BrowserResources {
   register(
@@ -149,13 +157,6 @@ export class EmbeddedBrowser implements BrowserTabs {
     return this.find(owner, ref)?.external === true;
   }
 
-  // Where an owned tab's page is now and what it is called, as after a navigation; null for a tab the
-  // owner does not have.
-  pageOf(owner: string, ref: BrowserTabRef): { address: string | null; title: string } | null {
-    const tab = this.find(owner, ref);
-    return tab ? { address: tab.state.address, title: tab.state.title } : null;
-  }
-
   async closeTab(owner: string, ref: TargetRef): Promise<Outcome<null>> {
     const tab = this.find(owner, ref);
     if (!tab) return refused('stale-target');
@@ -234,13 +235,15 @@ export class EmbeddedBrowser implements BrowserTabs {
     );
   }
 
+  // Gives back where the page ended up, once the tab holds the navigation's own result: its page,
+  // after any redirects, or the error it met.
   navigate(
     owner: string,
     ref: BrowserTabRef,
     url: string,
     signal: AbortSignal,
     dialog: (incident: BrowserIncident) => void,
-  ): Promise<Outcome<null>> {
+  ): Promise<Outcome<NavigatedPage>> {
     if (!webAddress(url)) return Promise.resolve(refused('invalid-request'));
     const tab = this.find(owner, ref);
     if (!tab) return Promise.resolve(refused('stale-target'));
@@ -248,7 +251,15 @@ export class EmbeddedBrowser implements BrowserTabs {
       tab,
       signal,
       dialog,
-      (page) => page.navigate({ kind: 'navigate', url }, signal),
+      async (page) => {
+        const outcome = await page.navigate({ kind: 'navigate', url }, signal);
+        if (outcome.status !== 'verified') return outcome;
+        const { address, title, error } = tab.state;
+        return {
+          status: 'verified',
+          value: { address, title, ...(error === null ? {} : { loadError: error }) },
+        };
+      },
       true,
     );
   }
@@ -437,6 +448,10 @@ export class EmbeddedBrowser implements BrowserTabs {
     if (!create && tab.external && tab.state.documentGeneration === 0)
       return Promise.resolve(refused('not-found'));
     if (tab.state.loading && !create) return Promise.resolve(refused('busy'));
+    // Chrome's error page in place of a document has nothing to read or act on; as before the first
+    // page, only a navigation may use the tab.
+    if (!create && tab.external && tab.state.error !== null)
+      return Promise.resolve(refused('not-found'));
     return this.run(tab, signal, dialog, action, create || !!tab.external);
   }
 

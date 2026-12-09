@@ -4,6 +4,8 @@ import type {
   BrowserKind,
   Delivery,
   FailureCode,
+  JsonValue,
+  LoadError,
   Outcome,
   ProfileSummary,
   RefusalDetail,
@@ -11,6 +13,7 @@ import type {
   TargetRef,
   TargetSummary,
 } from '../shared/automation';
+import { loadErrors } from '../shared/automation';
 import type { TFunction } from 'i18next';
 import type { ToolStatus } from '../shared/events';
 
@@ -25,6 +28,15 @@ export function targetName(summary: TargetSummary, withPath = false): string | n
     if (place !== null) return place;
   }
   return summary.name === '' ? null : summary.name;
+}
+
+// A tab's page by the title it gives itself, where that says more than its place; null where it gives
+// none, as a blank tab or a page that did not load.
+export function pageTitle(summary: TargetSummary): string | null {
+  const title = summary.name.trim();
+  if (title === '' || summary.address === undefined) return null;
+  const places = [placeOf(summary.address, false), placeOf(summary.address, true), summary.address];
+  return places.includes(title) ? null : title;
 }
 
 function placeOf(address: string, withPath: boolean): string | null {
@@ -90,7 +102,24 @@ export type CallNote =
       key: 'indeterminate';
       reason: Extract<Outcome, { status: 'indeterminate' }>['reason'];
     }
-  | { key: 'refused'; code: FailureCode; detail?: RefusalDetail };
+  | { key: 'refused'; code: FailureCode; detail?: RefusalDetail }
+  | { key: 'loadError'; error: LoadError };
+
+// A navigation, which gives back its page, says where it did not load, and where the page had not
+// settled when the call gave back its tab, as an effect sent without a check does.
+function navigated(
+  record: UseCall,
+  value: JsonValue,
+): { status: ToolStatus; note: CallNote | null } {
+  const done = { status: 'completed', note: null } as const;
+  if (record.toolName !== 'browser_open' && record.toolName !== 'browser_navigate') return done;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return done;
+  const error = loadErrors.find((one) => one === value.loadError);
+  if (error !== undefined) return { status: 'failed', note: { key: 'loadError', error } };
+  if (value.navigation === 'unverified')
+    return { status: 'completed', note: { key: 'notChecked' } };
+  return done;
+}
 
 // A call's state as the activity's icons show it, and what came of it: an effect that was checked is
 // done; one sent without a check says so; one stopped part-way, or whose end is unknown, may have
@@ -105,7 +134,7 @@ export function callState(record: UseCall): { status: ToolStatus; note: CallNote
   }
   switch (outcome.status) {
     case 'verified':
-      return { status: 'completed', note: null };
+      return navigated(record, outcome.value);
     case 'dispatched':
       return { status: 'completed', note: { key: 'notChecked' } };
     case 'cancelled-before-dispatch':

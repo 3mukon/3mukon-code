@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { nativeImage } from 'electron';
 import { z } from 'zod';
 import type { Outcome } from '../../sessions/shared/automation';
-import type { BrowserNavigation } from '../shared/browser';
+import type { BrowserLoadError, BrowserNavigation } from '../shared/browser';
 import { actionOutcome, inPage, observation, viewport } from './dom-runner';
 import {
   refused,
@@ -17,19 +16,45 @@ import {
 } from './page';
 import { runPageScript } from './page-script';
 
-const frame = z.object({ id: z.string().min(1).max(128), url: z.string() });
+const frame = z.object({
+  id: z.string().min(1).max(128),
+  url: z.string(),
+  loaderId: z.string().max(128).optional(),
+  unreachableUrl: z.string().max(4096).optional(),
+});
 const frameTree = z.object({ frameTree: z.object({ frame }) });
 const world = z.object({ executionContextId: z.int().positive() });
 const evaluation = z.object({ result: z.object({ value: z.unknown() }) });
 const screenshot = z.object({ data: z.base64().max(1024 * 1024) });
-const documentInfo = z.object({ title: z.string().max(256), address: z.string().max(4096) });
+const documentInfo = z.object({
+  title: z.string().max(256),
+  address: z.string().max(4096),
+  parsing: z.boolean(),
+});
+const readDocumentInfo =
+  "({ title: document.title.slice(0, 256), address: location.href, parsing: document.readyState === 'loading' })";
+const blocked = z.object({ url: z.string().max(4096) });
 const target = z.object({
   targetInfo: z.object({ type: z.literal('page'), targetId: z.string().min(1).max(128) }),
 });
 const navigation = z.object({
+  loaderId: z.string().max(128).optional(),
   errorText: z.string().optional(),
   isDownload: z.boolean().optional(),
 });
+// The page Chrome commits in place of a document that failed to load.
+const errorPage = 'chrome-error://chromewebdata/';
+// How long a navigation waits for its document to commit, and then for it to be parsed far enough to
+// have its title, and how often it looks.
+const COMMIT_MS = 5000;
+const PARSE_MS = 3000;
+const STEP_MS = 50;
+// How many of the top frame's latest commits are remembered.
+const COMMITS = 16;
+const delay = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
 const okay = (): Outcome<null> => ({ status: 'verified', value: null });
 const dispatched = (): Outcome<null> => ({ status: 'dispatched', evidence: 'not-verified' });
 const lost = (): Outcome<null> => ({
@@ -37,6 +62,18 @@ const lost = (): Outcome<null> => ({
   reason: 'backend-lost',
   exclusionHeld: false,
 });
+
+// The load error Chrome's net error for a navigation names, as the app's own browser maps them; null
+// where another navigation, or a response with no content, cut it short, which leaves the page as it
+// was.
+export function chromeLoadError(errorText: string): BrowserLoadError | null {
+  const name = errorText.replace(/^net::/, '');
+  if (name === 'ERR_ABORTED') return null;
+  if (name.startsWith('ERR_CERT')) return 'certificate';
+  if (name === 'ERR_TIMED_OUT' || name === 'ERR_CONNECTION_TIMED_OUT') return 'timed-out';
+  if (name.startsWith('ERR_BLOCKED_BY_')) return 'blocked';
+  return 'unreachable';
+}
 
 // The commands the app's extension accepts for its task tabs.
 export type ChromeCommand =
@@ -65,6 +102,19 @@ export class ChromePage implements BrowserPage {
   private closed = false;
   private refresh?: Promise<void>;
   private capturing?: Promise<PageCapture | null>;
+  // The top frame's latest commits, newest last, as Chrome reports them: each one's loader, and
+  // whether Chrome's error page took the place of its document.
+  private readonly commits: { loader: string; failed: boolean }[] = [];
+  // The error the latest navigation met, by its loader, which the error page it commits shows, and
+  // the address of the latest document the extension blocked.
+  private failure: { loader: string | undefined; error: BrowserLoadError } | null = null;
+  private blocked: string | null = null;
+  // The error the page Chrome shows in place of a document names; null while it shows a document.
+  private error: BrowserLoadError | null = null;
+  // Whether the latest read asked of the top frame's document, at a web address, has been told.
+  private showing = false;
+  // The change a read the tab drops for a newer one leaves to that one to tell.
+  private untold?: 'document' | 'geometry';
 
   private constructor(
     private readonly driver: ChromePageDriver,
@@ -93,6 +143,9 @@ export class ChromePage implements BrowserPage {
     }
   }
 
+  // Verified once the tab holds the navigation's own result: the document it committed, read after
+  // its redirects, or Chrome's error page for it, with the error its net error names; dispatched where
+  // neither came within the bounds, or another navigation cut it short.
   async navigate(command: BrowserNavigation, signal: AbortSignal): Promise<Outcome<null>> {
     if (command.kind !== 'navigate' || !webAddress(command.url)) return refused('invalid-request');
     if (signal.aborted) return { status: 'cancelled-before-dispatch', effects: 'none' };
@@ -103,8 +156,26 @@ export class ChromePage implements BrowserPage {
         await this.driver.command('Page.navigate', { url: command.url }),
       );
       if (response.isDownload) return lost();
-      if (!response.errorText) await this.updateDocument();
-      return dispatched();
+      const loader = response.loaderId;
+      if (response.errorText !== undefined) {
+        const error = chromeLoadError(response.errorText);
+        if (error === null) return dispatched();
+        // The tab keeps the error page Chrome commits for the navigation, which the error names.
+        this.failure = { loader, error };
+        this.failed(command.url, error);
+        return okay();
+      }
+      // Chrome answers just before the document commits; one within the document keeps its loader.
+      if (loader !== undefined) {
+        const commit = await this.committed(loader, signal);
+        if (commit === null) return dispatched();
+        // Chrome's error page in its place is the navigation's result, which names its error.
+        if (commit.failed) return okay();
+      }
+      await this.parsed(signal);
+      await this.updateDocument();
+      await this.settled();
+      return this.showing ? okay() : dispatched();
     } catch {
       return lost();
     }
@@ -194,9 +265,12 @@ export class ChromePage implements BrowserPage {
   async openExternal(): Promise<Outcome<null>> {
     if (this.closed) return refused('connection-lost');
     try {
-      await this.context();
+      // Chrome's error page has no document to check the focus in.
+      const failed = this.error !== null;
+      if (!failed) await this.context();
       await this.driver.command('Page.bringToFront');
       await this.activate();
+      if (failed) return dispatched();
       for (let attempt = 0; attempt < 5; attempt++) {
         if (await this.evaluate("document.hasFocus() && document.visibilityState === 'visible'"))
           return okay();
@@ -267,13 +341,37 @@ export class ChromePage implements BrowserPage {
       this.events.popup?.();
       return;
     }
+    if (method === 'app.document-blocked') {
+      const document = blocked.safeParse(value);
+      if (document.success) this.blocked = document.data.url;
+      return;
+    }
     if (method === 'Page.frameNavigated') {
       const top = z
         .object({ frame: frame.extend({ parentId: z.undefined().optional() }) })
         .safeParse(value);
       if (!top.success) return;
-      if (top.data.frame.url === 'about:blank') return;
-      if (!webAddress(top.data.frame.url)) {
+      const { url, loaderId, unreachableUrl } = top.data.frame;
+      if (url === 'about:blank') return;
+      if (loaderId !== undefined) {
+        this.commits.push({ loader: loaderId, failed: url === errorPage });
+        if (this.commits.length > COMMITS) this.commits.shift();
+      }
+      // Chrome's error page for a document that failed to load stays the tab's, as a page that names
+      // the error its navigation met: the one the navigation's answer gave, or else a document the
+      // extension blocked.
+      if (url === errorPage) {
+        this.failed(
+          unreachableUrl,
+          this.failure !== null && this.failure.loader === loaderId
+            ? this.failure.error
+            : unreachableUrl !== undefined && unreachableUrl === this.blocked
+              ? 'blocked'
+              : 'unreachable',
+        );
+        return;
+      }
+      if (!webAddress(url)) {
         this.driver.close();
         return;
       }
@@ -283,22 +381,84 @@ export class ChromePage implements BrowserPage {
     void this.updateDocument(method === 'Page.frameResized' ? 'geometry' : 'document');
   }
 
+  // Waits, within a bound, for the top frame to commit the navigation with this loader; null where it
+  // did not.
+  private async committed(
+    loader: string,
+    signal: AbortSignal,
+  ): Promise<{ loader: string; failed: boolean } | null> {
+    const until = Date.now() + COMMIT_MS;
+    for (;;) {
+      const commit = this.commits.find((each) => each.loader === loader);
+      if (commit !== undefined) return commit;
+      if (this.closed || signal.aborted || Date.now() >= until) return null;
+      await delay(STEP_MS);
+    }
+  }
+
+  // Waits, within a bound, while the committed document is still being parsed.
+  private async parsed(signal: AbortSignal): Promise<void> {
+    const until = Date.now() + PARSE_MS;
+    try {
+      while (!this.closed && !signal.aborted && Date.now() < until) {
+        if (!documentInfo.parse(await this.evaluate(readDocumentInfo)).parsing) return;
+        await delay(STEP_MS);
+      }
+    } catch {
+      // A document that cannot be read is told as the read after this finds it.
+    }
+  }
+
+  // Waits for the reads of the document under way, the newest of which tells what the tab shows.
+  private async settled(): Promise<void> {
+    for (let pass = 0; pass < 5; pass++) {
+      const refresh = this.refresh;
+      await refresh;
+      if (refresh === this.refresh) return;
+    }
+  }
+
+  // Shows the error page Chrome committed in place of the address, as a new document of the tab's.
+  private failed(address: string | undefined, error: BrowserLoadError): void {
+    if (this.closed) return;
+    this.revision++;
+    this.error = error;
+    this.showing = false;
+    this.untold = undefined;
+    this.events.change(
+      {
+        address: address !== undefined && webAddress(address) ? address : null,
+        title: '',
+        loading: false,
+        error,
+        canGoBack: false,
+        canGoForward: false,
+        signIn: 'unknown',
+      },
+      'document',
+    );
+  }
+
   private updateDocument(generation: 'document' | 'geometry' = 'document'): Promise<void> {
     this.revision++;
-    this.refresh = this.readDocument(generation).catch(() => undefined);
+    this.showing = false;
+    this.untold = generation === 'document' ? 'document' : (this.untold ?? 'geometry');
+    this.refresh = this.readDocument().catch(() => undefined);
     return this.refresh;
   }
 
-  private async readDocument(generation: 'document' | 'geometry' = 'document'): Promise<void> {
+  private async readDocument(): Promise<void> {
     const revision = this.revision;
-    const { title, address } = documentInfo.parse(
-      await this.evaluate('({ title: document.title.slice(0, 256), address: location.href })'),
-    );
+    const { title, address } = documentInfo.parse(await this.evaluate(readDocumentInfo));
     if (this.closed || revision !== this.revision) return;
+    const generation = this.untold;
+    this.untold = undefined;
+    this.error = null;
+    this.showing = true;
     this.events.change(
       {
         address,
-        title: title || 'Chrome tab',
+        title,
         loading: false,
         error: null,
         canGoBack: false,

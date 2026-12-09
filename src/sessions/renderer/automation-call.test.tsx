@@ -451,6 +451,25 @@ describe('AutomationCall', () => {
         'Stopped before it began',
         false,
       ],
+      // A navigation whose page did not load, and an open whose page had not settled.
+      [
+        {
+          outcome: {
+            status: 'verified',
+            value: { address: tab.address ?? null, title: 'Pricing', loadError: 'unreachable' },
+          },
+        },
+        'Didn’t load: the server didn’t respond',
+        true,
+      ],
+      [
+        {
+          toolName: 'browser_open',
+          outcome: { status: 'verified', value: { ...tab.ref, navigation: 'unverified' } },
+        },
+        'Effect not checked',
+        false,
+      ],
     ];
     for (const [fields, words, attention] of cases) {
       render(<AutomationCall record={call(fields)} loadFrames={noFrames} />);

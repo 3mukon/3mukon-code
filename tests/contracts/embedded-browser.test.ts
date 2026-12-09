@@ -37,6 +37,9 @@ function fixture(dialogOnNavigation?: DialogKind, chrome?: Parameters<typeof emb
           if (command.kind === 'navigate') {
             loads.push(command.url);
             state.address = command.url;
+            // An address at an unreachable host fails to load, as the engine reports it.
+            state.error =
+              new URL(command.url).hostname === 'unreachable.example' ? 'unreachable' : null;
             events.change(state, 'document');
             if (dialogOnNavigation) events.dialog(dialogOnNavigation);
           }
@@ -147,6 +150,28 @@ function fixture(dialogOnNavigation?: DialogKind, chrome?: Parameters<typeof emb
     end,
   };
 }
+
+it('gives back the load error a page met in the app’s browser, whose tab the agent can still read', async () => {
+  const f = fixture();
+  try {
+    const access = await f.bind('a');
+    const target = await f.open(access, 'none');
+    const url = 'https://unreachable.example/';
+    expect((await f.call(access, 'navigate', { target, url })).outcome).toEqual({
+      status: 'verified',
+      value: { address: url, title: 'Fixture', loadError: 'unreachable' },
+    });
+    // The engine shows what it has for a page that did not load, unlike Chrome's error page.
+    expect(await f.observe(access, target)).toMatchObject({ text: 'guest' });
+    expect((await f.call(access, 'navigate', { target, url: targetUrl })).outcome).toEqual({
+      status: 'verified',
+      // An address comes back without its query or fragment.
+      value: { address: 'https://fixture.example/start', title: 'Fixture' },
+    });
+  } finally {
+    await f.end();
+  }
+});
 
 it('opens an app profile only after a per-tab approval and reuses its sign-in across owners', async () => {
   const f = fixture();

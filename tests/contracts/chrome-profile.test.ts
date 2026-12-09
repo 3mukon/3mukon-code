@@ -376,6 +376,37 @@ it('uses only inactive task tabs and rejects commands and cleanup of pre-existin
     requestId: 'document',
   });
   expect(emit).not.toHaveBeenCalled();
+  // A request that failed keeps its own error; a document the policy blocks fails as blocked, and the
+  // app is told its address.
+  sendCommand.mockClear();
+  const request = { url: 'https://fixture.test/file.pdf' };
+  tabs.event(19, 'Fetch.requestPaused', {
+    requestId: 'failed',
+    request,
+    responseErrorReason: 'NameNotResolved',
+  });
+  expect(sendCommand).toHaveBeenCalledExactlyOnceWith({ tabId: 19 }, 'Fetch.failRequest', {
+    requestId: 'failed',
+    errorReason: 'NameNotResolved',
+  });
+  expect(emit).not.toHaveBeenCalled();
+  sendCommand.mockClear();
+  tabs.event(19, 'Fetch.requestPaused', {
+    requestId: 'file',
+    request,
+    responseStatusCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'application/pdf' }],
+  });
+  expect(sendCommand).toHaveBeenCalledExactlyOnceWith({ tabId: 19 }, 'Fetch.failRequest', {
+    requestId: 'file',
+    errorReason: 'BlockedByClient',
+  });
+  expect(emit).toHaveBeenCalledExactlyOnceWith({
+    kind: 'tab-event',
+    tab: 19,
+    method: 'app.document-blocked',
+    value: { url: 'https://fixture.test/file.pdf' },
+  });
   await tabs.close();
   expect(removed).toHaveBeenCalledExactlyOnceWith(19);
   expect(updateSessionRules).toHaveBeenLastCalledWith({ removeRuleIds: [19] });
@@ -448,9 +479,20 @@ it('asks before the first use of a task tab in the connected profile, opens it o
     switch (action.method) {
       case 'Target.getTargetInfo':
         return { targetInfo: { type: 'page', targetId: 'target' } };
-      case 'Page.navigate':
+      case 'Page.navigate': {
         address = url ?? address;
-        return {};
+        // Chrome answers just before the document commits.
+        const loaderId = `loader-${String(actions.length)}`;
+        setTimeout(() => {
+          extension.current?.send({
+            kind: 'tab-event',
+            tab: 19,
+            method: 'Page.frameNavigated',
+            value: { frame: { id: 'top', url: address, loaderId } },
+          });
+        }, 1);
+        return { loaderId };
+      }
       case 'Page.getFrameTree':
         return { frameTree: { frame: { id: 'top', url: address } } };
       case 'Page.createIsolatedWorld':
@@ -461,7 +503,7 @@ it('asks before the first use of a task tab in the connected profile, opens it o
         const viewport = expression.endsWith('({"kind":"viewport"})');
         if (viewport) onViewport();
         const value = expression.includes('document.title.slice')
-          ? { title: 'Fixture', address: address + '?private=query#detail' }
+          ? { title: 'Fixture', address: address + '?private=query#detail', parsing: false }
           : expression.startsWith('document.hasFocus()')
             ? true
             : viewport
@@ -536,7 +578,10 @@ it('asks before the first use of a task tab in the connected profile, opens it o
 
     expect(
       (await call(a, 'navigate', { target: tab, url: 'https://fixture.test/path' })).outcome,
-    ).toMatchObject({ status: 'dispatched' });
+    ).toEqual({
+      status: 'verified',
+      value: { address: 'https://fixture.test/path', title: 'Fixture' },
+    });
     expect(actions[0]).toEqual({ kind: 'create-tab' });
     expect((await call(a, 'snapshot', { target: tab })).outcome).toMatchObject({
       status: 'verified',
@@ -585,6 +630,167 @@ it('asks before the first use of a task tab in the connected profile, opens it o
       expect(await browser.snapshot('a', tab)).toBeNull();
     });
     expect(actions).toContainEqual({ kind: 'forget' });
+  } finally {
+    await broker.close();
+    await browser.close();
+    app.close();
+    extension.current?.socket.destroy();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it('opens a Chrome tab at an address that redirects as a usable tab, and gives back the error a later page met, keeping the tab', async () => {
+  const folder = await mkdtemp('/private/tmp/chrome-redirect-');
+  const ticket = Promise.withResolvers<string>();
+  const ports = {
+    profiles: vi.fn(() => Promise.resolve({ status: 'read' as const, profiles: [name] })),
+    build,
+    install: vi.fn(() => Promise.resolve()),
+    renew: vi.fn(() => Promise.resolve()),
+    openSetup: vi.fn((_id: string, value: string) => {
+      ticket.resolve(value);
+      return Promise.resolve();
+    }),
+    activate: vi.fn(() => Promise.resolve()),
+  };
+  const app = new ChromeProfileConnection(folder, ports);
+  const embedded = { page: vi.fn(), clear: vi.fn() } satisfies EmbeddedEngine;
+  const { browser, tools } = embeddedBrowser(embedded, () => broker, app);
+  const broker = new AutomationBroker(tools);
+  const actions: TaskAction[] = [];
+  const page = { url: 'about:blank', title: '' };
+  const extension = { current: undefined as ReturnType<typeof taskExtension> | undefined };
+  const commit = (frame: object) => {
+    setTimeout(() => {
+      extension.current?.send({
+        kind: 'tab-event',
+        tab: 19,
+        method: 'Page.frameNavigated',
+        value: { frame },
+      });
+    }, 1);
+  };
+  const answer = (action: TaskAction): object | undefined => {
+    actions.push(action);
+    if (action.kind === 'create-tab') return { tab: 19 };
+    if (action.kind !== 'command') return undefined;
+    const loaderId = `loader-${String(actions.length)}`;
+    switch (action.method) {
+      case 'Target.getTargetInfo':
+        return { targetInfo: { type: 'page', targetId: 'target' } };
+      case 'Page.navigate': {
+        const url = action.params.url ?? '';
+        // A moved page redirects; an address that cannot be reached commits Chrome's error page.
+        if (url.includes('nowhere')) {
+          page.url = 'chrome-error://chromewebdata/';
+          commit({ id: 'top', url: page.url, loaderId, unreachableUrl: url });
+          return { loaderId, errorText: 'net::ERR_NAME_NOT_RESOLVED' };
+        }
+        Object.assign(
+          page,
+          url.endsWith('/moved')
+            ? { url: 'https://fixture.test/final', title: 'Final' }
+            : { url, title: 'Fixture' },
+        );
+        commit({ id: 'top', url: page.url, loaderId });
+        return { loaderId };
+      }
+      case 'Page.getFrameTree':
+        return { frameTree: { frame: { id: 'top', url: page.url } } };
+      case 'Page.createIsolatedWorld':
+        return { executionContextId: 4 };
+      case 'Runtime.evaluate': {
+        const { expression = '' } = action.params;
+        const value = expression.includes('document.title.slice')
+          ? { title: page.title, address: page.url, parsing: false }
+          : { width: 640, height: 480, text: page.title, truncated: false, elements: [] };
+        return { result: { value } };
+      }
+      default:
+        return {};
+    }
+  };
+  try {
+    await broker.bind('a', process.cwd(), { mode: 'auto', sandbox: 'workspace-write' });
+    const access = broker.openAccess('a');
+    broker.beginTurn('a');
+    const connecting = app.connect(name.id);
+    const invitation = await ticket.promise;
+    const chrome = taskExtension(folder, answer);
+    extension.current = chrome;
+    chrome.send({ kind: 'pair', ticket: invitation, build });
+    await vi.waitFor(() => {
+      expect(chrome.received).toContainEqual(expect.objectContaining({ kind: 'paired' }));
+    });
+    chrome.send({ kind: 'pair-saved' });
+    expect(await connecting).toEqual({ status: 'verified', value: null });
+
+    // The open asks, as the first use of a task tab does, and gives back the tab where its page ended up.
+    const opening = broker.dispatch(
+      access,
+      'browser_open',
+      { sharing: 'global', url: 'https://fixture.test/moved' },
+      { actionId: 'open' },
+    );
+    await vi.waitFor(() => {
+      expect(broker.snapshot('a').value.pendingApprovals).toHaveLength(1);
+    });
+    const [approval] = broker.snapshot('a').value.pendingApprovals;
+    if (!approval) throw new Error('The fixture did not ask.');
+    broker.answer('a', approval.id, { decision: 'allow-for-session' });
+    const opened = (await opening).outcome;
+    expect(opened).toMatchObject({
+      status: 'verified',
+      value: { kind: 'browser-tab', address: 'https://fixture.test/final', title: 'Final' },
+    });
+    if (opened.status !== 'verified') throw new Error('The tab did not open.');
+    const tab = z
+      .object({ id: z.uuid(), generation: z.int(), kind: z.literal('browser-tab') })
+      .parse(opened.value);
+    const snapshot = (args: object) =>
+      broker.dispatch(access, 'browser_snapshot', args, {
+        actionId: randomBytes(4).toString('hex'),
+      });
+    expect((await snapshot({ target: tab })).outcome).toMatchObject({
+      status: 'verified',
+      value: { text: 'Final', address: 'https://fixture.test/final' },
+    });
+
+    // An address that cannot be reached: the agent hears why, and the tab stays, on the error page.
+    expect(
+      (
+        await broker.dispatch(
+          access,
+          'browser_navigate',
+          { target: tab, url: 'https://nowhere.test/' },
+          { actionId: 'nowhere' },
+        )
+      ).outcome,
+    ).toEqual({
+      status: 'verified',
+      value: { address: 'https://nowhere.test/', title: '', loadError: 'unreachable' },
+    });
+    await vi.waitFor(async () => {
+      expect(await browser.snapshot('a', tab)).toMatchObject({ error: 'unreachable' });
+    });
+    expect((await snapshot({ target: tab })).outcome).toMatchObject({
+      status: 'refused',
+      code: 'not-found',
+    });
+    expect(actions).not.toContainEqual(expect.objectContaining({ kind: 'close-tab' }));
+    expect(
+      (
+        await broker.dispatch(
+          access,
+          'browser_navigate',
+          { target: tab, url: 'https://fixture.test/again' },
+          { actionId: 'again' },
+        )
+      ).outcome,
+    ).toEqual({
+      status: 'verified',
+      value: { address: 'https://fixture.test/again', title: 'Fixture' },
+    });
   } finally {
     await broker.close();
     await browser.close();

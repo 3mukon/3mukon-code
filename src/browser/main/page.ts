@@ -45,6 +45,8 @@ export interface MountedBrowserPage {
 }
 
 export interface BrowserPage {
+  // Verified once the tab holds the navigation's own result: the page it reached, or the error it met,
+  // which the page's state names.
   navigate(command: BrowserNavigation, signal: AbortSignal): Promise<Outcome<null>>;
   observe(marker: string, signal?: AbortSignal): Promise<PageObservation>;
   capture(signal?: AbortSignal): Promise<PageCapture | null>;

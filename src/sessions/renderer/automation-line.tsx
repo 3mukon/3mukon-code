@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '../../ui/renderer/button';
 import { StatusDot, type Status } from '../../ui/renderer/status-dot';
 import type { AutomationLiveState, TargetSummary } from '../shared/automation';
-import { deliveryOn, sharingTag, sharingWords, targetName } from './automation-labels';
+import { deliveryOn, pageTitle, sharingTag, sharingWords, targetName } from './automation-labels';
 
 // Where a row's words name what the session uses: a character no catalog uses.
 const TARGET = '';
@@ -23,11 +23,13 @@ const phaseDots: Record<Phase, Status> = {
 
 // While a session uses tabs or applications, rows above its composer's divider name each, in small
 // faint type: what the session does there (Using, Waiting for your answer to use, Paused in, Stopping
-// in), a page by its host in the ink, with how the page is shared and whether a panel shows it or it
-// works in the background, and an application, counting once with all of its windows, with whether
-// the work runs in the background or the foreground. Show, while no panel shows a row's target,
-// presents it; a tab's Close closes it, ending the agent's use of it. The composer's Stop stops the
-// session's work, so the rows offer none. What could not be shown or closed, they say.
+// in), a page by its title in the ink, with its host, how it is shared and whether a panel shows it
+// or it works in the background, and an application, counting once with all of its windows, with
+// whether the work runs in the background or the foreground. A tab has its row while it is open; an
+// application only while the session uses it, until its operation ends, as when its grant does.
+// Show, while no panel shows a row's target, presents it; a tab's Close closes it, ending the agent's
+// use of it. The composer's Stop stops the session's work, so the rows offer none. What could not be
+// shown or closed, they say.
 export function AutomationLine({
   state,
   shown,
@@ -48,10 +50,17 @@ export function AutomationLine({
   const [closing, setClosing] = useState<ReadonlySet<string>>(() => new Set());
   if (state === undefined) return null;
   const ids = new Set(state.resources.map(({ ref }) => ref.id));
-  const targets = state.resources.filter(
-    ({ application }) => application === undefined || !ids.has(application.id),
-  );
-  if (targets.length === 0) return null;
+  const rows = state.resources
+    .filter(({ application }) => application === undefined || !ids.has(application.id))
+    .map((target) => ({
+      target,
+      members: [
+        target,
+        ...state.resources.filter(({ application }) => application?.id === target.ref.id),
+      ],
+    }))
+    .filter(({ target, members }) => target.ref.kind === 'browser-tab' || inUse(state, members));
+  if (rows.length === 0) return null;
   const act = (what: 'show' | 'close', run: () => Promise<boolean>) => {
     setProblem(null);
     run().then(
@@ -78,16 +87,20 @@ export function AutomationLine({
   };
   return (
     <div className="mb-1.5 flex max-h-28 min-w-0 flex-col gap-1 overflow-y-auto text-[11px] text-faint">
-      {targets.map((target) => {
-        const members = [
-          target,
-          ...state.resources.filter(({ application }) => application?.id === target.ref.id),
-        ];
+      {rows.map(({ target, members }) => {
         const phase = phaseOf(state, members);
-        const name = targetName(target) ?? t('sessions.automation.line.blank');
         const tab = target.ref.kind === 'browser-tab';
+        // Tabs on one site differ by their pages' titles; a page without one goes by its host.
+        const place = targetName(target);
+        const title = tab ? pageTitle(target) : null;
+        const name = title ?? place ?? t('sessions.automation.line.blank');
+        const spoken =
+          title !== null && place !== null
+            ? t('sessions.automation.line.titled', { title, place })
+            : name;
         const where = tab && shown(target) ? 'panel' : deliveryOn(state, target.ref);
         const facts = [
+          title === null ? null : place,
           sharingTag(sharingWords(target.sharing, target.browser, target.profile ?? null), t),
           t(`sessions.automation.line.${where}`),
         ].filter((fact) => fact !== null);
@@ -107,7 +120,7 @@ export function AutomationLine({
               <Button
                 small
                 label={t('sessions.automation.line.show')}
-                spoken={t('sessions.automation.line.showNamed', { target: name })}
+                spoken={t('sessions.automation.line.showNamed', { target: spoken })}
                 onClick={() => {
                   act('show', () => onShow(members));
                 }}
@@ -117,7 +130,7 @@ export function AutomationLine({
               <Button
                 small
                 label={t('sessions.automation.line.close')}
-                spoken={t('sessions.automation.line.closeNamed', { target: name })}
+                spoken={t('sessions.automation.line.closeNamed', { target: spoken })}
                 disabled={closing.has(target.ref.id)}
                 onClick={() => {
                   close(target);
@@ -137,6 +150,17 @@ export function AutomationLine({
             )}
       </span>
     </div>
+  );
+}
+
+// Whether the session uses a target, with its windows for an application: an operation of it that
+// has not ended, an answer it waits for, or a pause while the user has it.
+function inUse(state: AutomationLiveState, members: readonly TargetSummary[]): boolean {
+  const ids = new Set(members.map(({ ref }) => ref.id));
+  return (
+    state.operations.some(({ target, state: now }) => ids.has(target.id) && now !== 'ended') ||
+    state.pendingApprovals.some(({ target }) => ids.has(target.ref.id)) ||
+    (state.pausedTargets ?? []).some(({ target }) => ids.has(target.id))
   );
 }
 

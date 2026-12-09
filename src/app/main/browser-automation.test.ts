@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { NavigatedPage } from '../../browser/main/embedded';
+import type { Outcome } from '../../sessions/shared/automation';
 import type { ExecutionContext } from '../../toolset/main/execution';
 import { browserTools } from './browser-automation';
 
@@ -11,8 +13,12 @@ const TAB = {
 function fakeBrowser() {
   return {
     open: vi.fn(() => ({ status: 'verified' as const, value: TAB })),
-    navigate: vi.fn(() => Promise.resolve({ status: 'verified' as const, value: null })),
-    pageOf: vi.fn(() => ({ address: 'https://example.com/', title: 'Example' })),
+    navigate: vi.fn((): Promise<Outcome<NavigatedPage>> =>
+      Promise.resolve({
+        status: 'verified',
+        value: { address: 'https://example.com/', title: 'Example' },
+      }),
+    ),
     closeTab: vi.fn(() => Promise.resolve({ status: 'verified' as const, value: null })),
     isExternal: vi.fn(() => false),
   };
@@ -52,6 +58,32 @@ describe('browser_open with an address (ADR-0045)', () => {
     });
     await result.next?.undo();
     expect(browser.closeTab).toHaveBeenCalledWith('owner', TAB);
+  });
+
+  it('gives back the tab where its navigation went out, with the error its page met or as unverified where it had not settled, and leaves the tab to be closed where it did not go out', async () => {
+    const browser = fakeBrowser();
+    const open = browserTools(browser as never).find((tool) => tool.name === 'browser_open');
+    const second = async (navigated: Outcome<NavigatedPage>) => {
+      browser.navigate.mockResolvedValueOnce(navigated);
+      const result = await open?.execute({ url: 'https://example.com' }, context());
+      return (await result?.next?.execute(context()))?.outcome;
+    };
+    const failed: NavigatedPage = {
+      address: 'https://example.com/',
+      title: 'Browser tab',
+      loadError: 'unreachable',
+    };
+    expect(await second({ status: 'verified', value: failed })).toEqual({
+      status: 'verified',
+      value: { ...TAB, ...failed },
+    });
+    expect(await second({ status: 'dispatched', evidence: 'not-verified' })).toEqual({
+      status: 'verified',
+      value: { ...TAB, navigation: 'unverified' },
+    });
+    // Refused, the step is left as it is, which the broker answers by closing the tab again.
+    const refused = { status: 'refused', code: 'denied', dispatched: false } as const;
+    expect(await second(refused)).toEqual(refused);
   });
 
   it('opens a tab with no page, and no second step, without an address', async () => {

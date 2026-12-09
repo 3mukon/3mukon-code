@@ -1,5 +1,6 @@
 import type {
   BrowserKind,
+  LoadError,
   Outcome,
   ProfileSummary,
   Sharing,
@@ -7,7 +8,7 @@ import type {
 } from '../../sessions/shared/automation';
 
 export type BrowserTabRef = TargetRef & { kind: 'browser-tab' };
-export type BrowserLoadError = 'unreachable' | 'timed-out' | 'certificate' | 'blocked';
+export type BrowserLoadError = LoadError;
 export interface BrowserTabState {
   ref: BrowserTabRef;
   owner: string;

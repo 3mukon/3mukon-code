@@ -655,6 +655,12 @@ it('ends a foreground grant with the action under way and the one that waits, an
     const approval = f.broker.snapshot(a.id).value.pendingApprovals[0];
     expect(f.broker.answer(a.id, approval?.id ?? '', { decision: 'deny' }).status).toBe('verified');
     expect((await again).outcome).toMatchObject({ status: 'refused', code: 'denied' });
+    // Its last grant ended, the session no longer uses the application, which it still knows: the
+    // line above the composer, which names only what is in use, drops its row at once.
+    expect(f.broker.endGrant(a.id, grants[0]?.id ?? '').status).toBe('verified');
+    const after = f.broker.snapshot(a.id).value;
+    expect(after.operations).toEqual([]);
+    expect(after.resources.map(({ ref }) => ref.id)).toContain(window?.id);
   } finally {
     await f.close();
   }

@@ -364,9 +364,13 @@ class ElectronPage implements BrowserPage {
       }
       if (stopped.aborted) return dispatched();
       return this.loaded() ? okay() : dispatched();
-    } catch {
-      this.navigationFailed(signal, stopped.aborted ? 'timed-out' : 'unreachable');
-      return dispatched();
+    } catch (error) {
+      // A navigation the page started in its place takes the tab where that one goes.
+      if (!stopped.aborted && replaced(error)) return dispatched();
+      // The tab holds the navigation's own result, the error it met, unless the caller stopped it.
+      return this.navigationFailed(signal, stopped.aborted ? 'timed-out' : 'unreachable')
+        ? okay()
+        : dispatched();
     } finally {
       stopped.removeEventListener('abort', stop);
     }
@@ -486,10 +490,15 @@ class ElectronPage implements BrowserPage {
     if (kind.success && this.dialogs++ < 32) this.events.dialog(kind.data);
   }
 
-  private navigationFailed(signal: AbortSignal, error: BrowserLoadError): void {
-    if (this.contents.isDestroyed() || signal.aborted || this.error) return;
-    this.error = error;
-    this.publish();
+  // Records the error a navigation met, unless the caller stopped it, and says whether the tab holds
+  // one, this or the one the failed load named first.
+  private navigationFailed(signal: AbortSignal, error: BrowserLoadError): boolean {
+    if (this.contents.isDestroyed() || signal.aborted) return false;
+    if (!this.error) {
+      this.error = error;
+      this.publish();
+    }
+    return true;
   }
 
   private loaded(): boolean {
@@ -557,6 +566,12 @@ class ElectronPage implements BrowserPage {
       }
     });
   }
+}
+
+// Whether Electron gave up a load for a navigation that replaced it, as a page's own redirect does
+// while it loads (ERR_ABORTED).
+function replaced(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'errno' in error && error.errno === -3;
 }
 
 function loadError(code: number): BrowserLoadError {

@@ -44,7 +44,10 @@ export function AutomationCall({
   const { status, note } = callState(record);
   const summary = record.target.state === 'resolved' ? record.target.summary : null;
   const attention =
-    note?.key === 'refused' || note?.key === 'partial' || note?.key === 'indeterminate';
+    note?.key === 'refused' ||
+    note?.key === 'partial' ||
+    note?.key === 'indeterminate' ||
+    note?.key === 'loadError';
   const shared = sharingTag(
     sharingWords(record.sharing, summary?.browser, summary?.profile ?? null),
     t,
@@ -290,6 +293,8 @@ function noteWords(note: CallNote, t: TFunction): string {
   switch (note.key) {
     case 'indeterminate':
       return t(`sessions.automation.note.indeterminate.${note.reason}`);
+    case 'loadError':
+      return t(`sessions.automation.note.loadError.${note.error}`);
     case 'refused':
       if (note.detail?.kind === 'denial' && note.detail.message !== '')
         return t('sessions.automation.note.denied', { message: note.detail.message });

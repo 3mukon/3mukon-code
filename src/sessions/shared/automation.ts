@@ -60,6 +60,9 @@ export type SetupRequirement =
   | { kind: 'browser'; browser: 'chrome'; step: 'connect' }
   | { kind: 'permission'; permission: 'accessibility' | 'screen-recording' | 'input-monitoring' }
   | { kind: 'restart-helper' };
+// Why a browser tab's page did not load, as its panel and a navigation's result name it.
+export const loadErrors = ['unreachable', 'timed-out', 'certificate', 'blocked'] as const;
+export type LoadError = (typeof loadErrors)[number];
 // Why a tool's own check refused an argument's value, as the tool's schema names it on its issue
 // (`params.reason`), which the broker gives back with the argument's name so that the agent can tell
 // its next step from the refusal.

@@ -1738,16 +1738,22 @@ describe('App', () => {
     });
     expect(within(panel).queryByText('browser_navigate')).toBeNull();
     expect(
-      within(panel).getByText(textOf('Using example.com · No sharing · in the background')),
+      within(panel).getByText(
+        textOf('Using Pricing · Example · example.com · No sharing · in the background'),
+      ),
     ).toBeTruthy();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Show: example.com' }));
+    fireEvent.click(
+      within(panel).getByRole('button', { name: 'Show: Pricing · Example, example.com' }),
+    );
     const request = sent.at(-1);
     if (request?.kind !== 'show' || !('content' in request)) {
       throw new Error('The window asked main to show nothing.');
     }
     expect(request).toMatchObject({ owner: 's1', content: { kind: 'browser', tabId: 'tab-1' } });
     // The line closes each tab on its own; the composer's Stop stops the session's work.
-    fireEvent.click(within(panel).getByRole('button', { name: 'Close: example.com' }));
+    fireEvent.click(
+      within(panel).getByRole('button', { name: 'Close: Pricing · Example, example.com' }),
+    );
     await waitFor(() => {
       expect(closing).toHaveBeenCalledExactlyOnceWith(
         's1',
@@ -1919,7 +1925,9 @@ describe('App', () => {
     const page = within(screen.getByRole('main')).getByRole('region', {
       name: 'Compare pricing pages',
     });
-    fireEvent.click(within(page).getByRole('button', { name: 'Close: example.com' }));
+    fireEvent.click(
+      within(page).getByRole('button', { name: 'Close: Pricing · Example, example.com' }),
+    );
     await waitFor(() => {
       expect(tabs.commands).toContainEqual({ kind: 'close' });
     });

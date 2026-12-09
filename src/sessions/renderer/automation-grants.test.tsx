@@ -64,7 +64,7 @@ describe('GrantsLine', () => {
     const [first, second] = within(sheet).getAllByRole('listitem');
     if (first === undefined || second === undefined) throw new Error('Two grants were not listed.');
     within(first).getByText('Chrome');
-    within(first).getByText('mail.example.com');
+    within(first).getByText('Inbox · mail.example.com');
     within(first).getByText('this operation');
     within(second).getByText('Foreground');
     within(second).getByText('Mail');
@@ -75,6 +75,29 @@ describe('GrantsLine', () => {
     fireEvent.click(within(second).getByRole('button', { name: 'End: Mail in the foreground' }));
     await settle();
     expect(onEnd).toHaveBeenCalledExactlyOnceWith('g2');
+  });
+
+  it('names a tab’s grant by the tab as it is now, and in the sheet where it was allowed, once its page has moved to another site', () => {
+    const moved = {
+      ...chromeTab.target,
+      name: 'Front page',
+      address: 'https://news.example.com/',
+    };
+    render(<GrantsLine grants={[chromeTab]} resources={[moved]} onEnd={vi.fn()} />);
+    screen.getByText(/· Chrome tab news\.example\.com$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    const [row] = within(screen.getByRole('dialog', { name: 'Grants' })).getAllByRole('listitem');
+    if (row === undefined) throw new Error('The grant was not listed.');
+    within(row).getByText('Front page · news.example.com');
+    within(row).getByText('Allowed at mail.example.com');
+    within(row).getByRole('button', { name: 'End: Chrome tab news.example.com' });
+    cleanup();
+    // On the site it was allowed at, or as a tab of another generation, it says nothing more.
+    const elsewhere = { ...moved, ref: { ...moved.ref, generation: 2 } };
+    render(<GrantsLine grants={[chromeTab]} resources={[elsewhere]} onEnd={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.queryByText(/^Allowed at/)).toBeNull();
+    screen.getByText('Inbox · mail.example.com');
   });
 
   it('closes the sheet at a second press of its button, which reads Hide while it is open', () => {

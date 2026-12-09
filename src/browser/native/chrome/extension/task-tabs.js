@@ -122,7 +122,7 @@ export class TaskTabs {
   }
 
   async #documentResponse(tab, paused) {
-    const { requestId, responseStatusCode, responseHeaders = [] } = paused;
+    const { requestId, responseStatusCode, responseErrorReason, responseHeaders = [] } = paused;
     const attachment = responseHeaders.some(
       ({ name, value }) =>
         name.toLowerCase() === 'content-disposition' && /^\s*attachment\b/i.test(value),
@@ -138,9 +138,17 @@ export class TaskTabs {
     if (!attachment && (redirect || (renderable && responseStatusCode !== 304))) {
       await debuggerApi.sendCommand(target, 'Fetch.continueRequest', { requestId });
     } else {
+      // A request that failed keeps its own error, which tells a site that can't be reached apart
+      // from a document the policy blocks, whose address the app is told of to name Chrome's error
+      // page for it.
+      const failed = typeof responseErrorReason === 'string';
+      if (!failed) {
+        const url = paused.request?.url;
+        this.emit({ kind: 'tab-event', tab, method: 'app.document-blocked', value: { url } });
+      }
       await debuggerApi.sendCommand(target, 'Fetch.failRequest', {
         requestId,
-        errorReason: 'BlockedByClient',
+        errorReason: failed ? responseErrorReason : 'BlockedByClient',
       });
     }
   }

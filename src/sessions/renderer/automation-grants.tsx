@@ -5,8 +5,8 @@ import { Button } from '../../ui/renderer/button';
 import { addCover } from '../../ui/renderer/cover';
 import { StatusDot } from '../../ui/renderer/status-dot';
 import { Tag } from '../../ui/renderer/tag';
-import type { Grant } from '../shared/automation';
-import { sharingTag, sharingWords, targetName } from './automation-labels';
+import type { Grant, TargetSummary } from '../shared/automation';
+import { pageTitle, sharingTag, sharingWords, targetName } from './automation-labels';
 
 // How far the sheet keeps from the window's edges and from its button.
 const EDGE = 8;
@@ -16,18 +16,23 @@ const GAP = 4;
 // what each lets its agent use, a page by its host and an application by its name, in small faint
 // type, as the line of what the session uses does; Show opens a sheet that lists each grant, for this
 // operation or for this session, with End, which ends it at once, queued work included (ADR-0027), and
-// reads Hide while the sheet is open, which it closes again.
+// reads Hide while the sheet is open, which it closes again. A tab's grant names the tab as it is now,
+// and the sheet where it was allowed, if its page has since moved to another site.
 export function GrantsLine({
   grants,
+  resources = [],
   onEnd,
 }: {
   grants: readonly Grant[];
+  // What the session uses now, by which a grant names its tab as it is.
+  resources?: readonly TargetSummary[];
   // Ends one grant; false where it could not.
   onEnd: (grantId: string) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
   const [listing, setListing] = useState<{ box: DOMRect; opener: HTMLButtonElement } | null>(null);
   if (grants.length === 0) return null;
+  const named = grants.map((grant) => ({ grant, now: nowOf(grant, resources) }));
   return (
     <div className="mb-1.5 flex min-w-0 items-center gap-2 text-[11px] text-faint">
       <StatusDot status="live" />
@@ -35,7 +40,7 @@ export function GrantsLine({
         <span className="font-medium text-ink">
           {t('sessions.automation.grants.count', { count: grants.length })}
         </span>
-        {grants.map((grant) => ` · ${grantWords(grant, t)}`).join('')}
+        {named.map(({ grant, now }) => ` · ${grantWords(grant, now, t)}`).join('')}
       </span>
       <span className="flex-1" />
       <Button
@@ -53,7 +58,7 @@ export function GrantsLine({
       />
       {listing !== null && (
         <GrantsSheet
-          grants={grants}
+          grants={named}
           below={listing.box}
           opener={listing.opener}
           onEnd={onEnd}
@@ -80,7 +85,7 @@ function GrantsSheet({
   onEnd,
   onClose,
 }: {
-  grants: readonly Grant[];
+  grants: readonly { grant: Grant; now: TargetSummary }[];
   // The box of the button the sheet opens above.
   below: DOMRect;
   // That button, a press on which is its own to answer.
@@ -156,25 +161,37 @@ function GrantsSheet({
     >
       <p className="px-2.5 pt-0.5 text-[11px] text-faint">{title}</p>
       <ul>
-        {grants.map((grant) => (
-          <li key={grant.id} className="flex min-w-0 items-center gap-2 px-2.5">
-            <Tag>{grantTag(grant, t)}</Tag>
-            <span className="min-w-0 truncate">{grantName(grant)}</span>
-            <span className="flex-1" />
-            <span className="shrink-0 text-[11px] text-faint">
-              {t(`sessions.automation.grants.scope.${grant.scope}`)}
-            </span>
-            <Button
-              small
-              label={t('sessions.automation.grants.end')}
-              spoken={t('sessions.automation.grants.endNamed', { grant: grantWords(grant, t) })}
-              disabled={ending.has(grant.id)}
-              onClick={() => {
-                end(grant.id);
-              }}
-            />
-          </li>
-        ))}
+        {grants.map(({ grant, now }) => {
+          const allowedAt = movedFrom(grant, now);
+          return (
+            <li key={grant.id} className="px-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <Tag>{grantTag(grant, t)}</Tag>
+                <span className="min-w-0 truncate">{grantName(grant, now)}</span>
+                <span className="flex-1" />
+                <span className="shrink-0 text-[11px] text-faint">
+                  {t(`sessions.automation.grants.scope.${grant.scope}`)}
+                </span>
+                <Button
+                  small
+                  label={t('sessions.automation.grants.end')}
+                  spoken={t('sessions.automation.grants.endNamed', {
+                    grant: grantWords(grant, now, t),
+                  })}
+                  disabled={ending.has(grant.id)}
+                  onClick={() => {
+                    end(grant.id);
+                  }}
+                />
+              </div>
+              {allowedAt !== null && (
+                <p className="truncate pb-1 text-[11px] leading-4 text-faint">
+                  {t('sessions.automation.grants.allowedAt', { site: allowedAt })}
+                </p>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {failed && (
         <p role="status" className="px-2.5 text-[11px] text-del">
@@ -185,11 +202,26 @@ function GrantsSheet({
   );
 }
 
-// What a grant lets the agent use, in the line's words.
-function grantWords(grant: Grant, t: TFunction): string {
+// What a grant's target is now, as the session uses it, or else as it was when the grant began.
+function nowOf(grant: Grant, resources: readonly TargetSummary[]): TargetSummary {
+  const { id, generation } = grant.target.ref;
+  return (
+    resources.find(({ ref }) => ref.id === id && ref.generation === generation) ?? grant.target
+  );
+}
+
+// Where a tab's grant was allowed, if its page has since moved to another site.
+function movedFrom(grant: Grant, now: TargetSummary): string | null {
+  if (grant.operationKind !== 'browser-tab') return null;
+  const then = targetName(grant.target);
+  return then !== null && then !== targetName(now) ? then : null;
+}
+
+// What a grant lets the agent use, in the line's words, a tab as it is now.
+function grantWords(grant: Grant, now: TargetSummary, t: TFunction): string {
   const { target } = grant;
   if (grant.operationKind === 'browser-tab') {
-    const site = targetName(target);
+    const site = targetName(now);
     const where = target.sharing === 'global' ? 'chromeTab' : 'appTab';
     return site === null
       ? t(`sessions.automation.grants.${where}Blank`)
@@ -224,9 +256,11 @@ function grantTag(grant: Grant, t: TFunction): string {
   }
 }
 
-// What a grant is for, by name: a page's host, or an application's name.
-function grantName(grant: Grant): string {
+// What a grant is for, by name: a tab by its page's title and host as it is now, or an application by
+// its name.
+function grantName(grant: Grant, now: TargetSummary): string {
   const { target } = grant;
-  if (grant.operationKind === 'browser-tab') return targetName(target) ?? '';
+  if (grant.operationKind === 'browser-tab')
+    return [pageTitle(now), targetName(now)].filter((part) => part !== null).join(' · ');
   return target.applicationName ?? target.name;
 }

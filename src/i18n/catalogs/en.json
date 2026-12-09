@@ -238,6 +238,7 @@
         "paused": "Paused in {{target}}",
         "stopping": "Stopping in {{target}}",
         "blank": "a blank tab",
+        "titled": "{{title}}, {{place}}",
         "background": "in the background",
         "panel": "in a panel",
         "foreground": "in the foreground",
@@ -295,6 +296,12 @@
         "cancelled": "Stopped before it began",
         "partial": "Stopped, may have happened",
         "waitingApproval": "Waiting for your answer",
+        "loadError": {
+          "unreachable": "Didn’t load: the server didn’t respond",
+          "timed-out": "Didn’t load: it took too long",
+          "certificate": "Didn’t load: its certificate isn’t valid",
+          "blocked": "Didn’t load: the app doesn’t open this page"
+        },
         "indeterminate": {
           "cancelled-after-dispatch": "Stopped, may have happened",
           "timeout": "Timed out, may have happened",
@@ -380,6 +387,7 @@
         "background": "{{app}} in the background",
         "foreground": "{{app}} in the foreground",
         "dialog": "a dialog in {{app}}",
+        "allowedAt": "Allowed at {{site}}",
         "title": "Grants",
         "hide": "Hide",
         "scope": {

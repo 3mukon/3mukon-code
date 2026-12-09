@@ -160,7 +160,7 @@ export function browserTools(
   return [
     define(
       'browser_open',
-      "Open a browser tab to work on websites in, at an address where you give one, which it opens as browser_navigate would, approval included, and gives back with the page's title; use browser_navigate for the tab's later pages. Prefer the app's own browser: sharing none, the default, for public pages or isolated work, or app for the shared app profile's sign-ins; global uses the connected Chrome profile. Each shared tab has its own operation grant. A shared profile may not be signed in to a site: when a page asks for a sign-in, never enter credentials yourself; present the tab at once with panel_present and ask the user to sign in and hand it back.",
+      "Open a browser tab to work on websites in, at an address where you give one, which it opens and gives back as browser_navigate would, approval included. Where its page did not settle in time, the tab comes back with navigation unverified; use browser_navigate for the tab's later pages. Prefer the app's own browser: sharing none, the default, for public pages or isolated work, or app for the shared app profile's sign-ins; global uses the connected Chrome profile. Each shared tab has its own operation grant. A shared profile may not be signed in to a site: when a page asks for a sign-in, never enter credentials yourself; present the tab at once with panel_present and ask the user to sign in and hand it back.",
       z.strictObject({
         sharing: z
           .enum(['none', 'app', 'global'])
@@ -197,7 +197,7 @@ export function browserTools(
         if (outcome.status !== 'verified') return { outcome };
         const tab = outcome.value;
         // An address is the call's second step (ADR-0045): the new tab's navigation, which the broker
-        // checks and approves as browser_navigate's; should it fail, the tab closes again.
+        // checks and approves as browser_navigate's; should it be refused or lost, the tab closes again.
         return {
           outcome: { status: 'verified', value: { ...tab } },
           ...(url === undefined
@@ -217,10 +217,18 @@ export function browserTools(
                       context.signal,
                       incidents(context),
                     );
+                    // A navigation that went out leaves the tab open, as browser_navigate's would,
+                    // and the result names it, unverified where its page did not settle in time.
+                    if (navigated.status === 'dispatched')
+                      return {
+                        outcome: {
+                          status: 'verified',
+                          value: { ...tab, navigation: 'unverified' },
+                        },
+                      };
                     if (navigated.status !== 'verified') return { outcome: navigated };
-                    const page = browser.pageOf(context.owner, tab);
                     return {
-                      outcome: { status: 'verified', value: { ...tab, ...(page ?? {}) } },
+                      outcome: { status: 'verified', value: { ...tab, ...navigated.value } },
                     };
                   },
                   undo: async () => {
@@ -233,22 +241,28 @@ export function browserTools(
     ),
     define(
       'browser_navigate',
-      'Open an HTTP or HTTPS address without showing a panel. The final document can differ after redirection. Use browser_snapshot to check it.',
+      'Open an HTTP or HTTPS address without showing a panel. Gives back where the page ended up after any redirection, with its title, or the loadError that kept it from loading. Dispatched means it did not settle in time: check it with browser_snapshot.',
       z.strictObject({ target, url }),
       ({ target, url }, owner) => ({
         ...tabPlan(target, 'navigate', inPanel(owner, target)),
         mayActivate: browser.isExternal(owner, target),
         browserAddress: displayAddress(url) ?? undefined,
       }),
-      async ({ target, url }, context) => ({
-        outcome: await browser.navigate(
+      async ({ target, url }, context) => {
+        const outcome = await browser.navigate(
           context.owner,
           target,
           url,
           context.signal,
           incidents(context),
-        ),
-      }),
+        );
+        return {
+          outcome:
+            outcome.status === 'verified'
+              ? { status: 'verified', value: { ...outcome.value } }
+              : outcome,
+        };
+      },
     ),
     define(
       'browser_snapshot',
