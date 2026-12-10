@@ -35,10 +35,8 @@ test('files of common formats open rendered, with a toggle to their raw text, an
     ].join('\n\n'),
   );
   writeFileSync(join(folder, 'table.csv'), 'Name,Value\nExample,Paper\n');
-  writeFileSync(
-    join(folder, 'settings.json'),
-    '{"theme": "ink", "panels": {"left": {"width": 220}}}',
-  );
+  const settingsData = { theme: 'ink', panels: { 'left  "panel"': { width: 220 } } };
+  writeFileSync(join(folder, 'settings.json'), JSON.stringify(settingsData));
   writeFileSync(join(folder, 'feed.xml'), '<feed>\n  <title>News</entry>\n</feed>\n');
   writeFileSync(
     join(folder, 'mark.svg'),
@@ -129,8 +127,12 @@ test('files of common formats open rendered, with a toggle to their raw text, an
       // A link to a file opens it in a panel, where JSON shows as a tree.
       await readme.getByRole('link', { name: 'the settings' }).click();
       const settings = main.getByRole('region', { name: 'settings.json' });
-      await expect(settings.getByRole('tree')).toContainText('theme: "ink"');
-      await expect(settings.getByRole('button', { name: /left/ })).toContainText('1 entry');
+      const settingsTree = settings.getByRole('tree');
+      await expect(settingsTree).toContainText('"theme": "ink",');
+      const left = settingsTree.getByRole('button', { name: /left/ });
+      await expect(left).toContainText('1 entry');
+      await left.click();
+      expect(JSON.parse(await settingsTree.innerText()) as unknown).toEqual(settingsData);
       // XML that does not parse opens raw; its rendered view says where it fails.
       await open('feed.xml');
       const feed = main.getByRole('region', { name: 'feed.xml' });

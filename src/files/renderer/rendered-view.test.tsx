@@ -53,21 +53,38 @@ describe('RenderedView', () => {
   });
 
   it('renders JSON as a tree whose first two levels are open, a folded entry saying what it holds', () => {
+    const data = {
+      name: 'app',
+      deps: { react: { version: '19' }, selected: true },
+      'quoted"key\\path': ['item, one', null, 3],
+      empty: {},
+    };
+    render(
+      <RenderedView bridge={bridge()} path="/w/a.json" format="json" text={JSON.stringify(data)} />,
+    );
+    const tree = screen.getByRole('tree');
+    expect(tree.textContent).toContain('"name": "app",');
+    // The third level, react's object, starts folded, saying how many entries it holds.
+    const react = within(tree).getByRole('button', { name: /react/ });
+    expect(react.textContent).toContain('1 entry},');
+    fireEvent.click(react);
+    expect(JSON.parse(tree.textContent) as unknown).toEqual(data);
+  });
+
+  it('closes each expanded container after its indented children', () => {
     render(
       <RenderedView
         bridge={bridge()}
-        path="/w/a.json"
+        path="/w/list.json"
         format="json"
-        text={'{"name": "app", "deps": {"react": {"version": "19"}}}'}
+        text='{"items":[1,2],"enabled":true}'
       />,
     );
-    const tree = screen.getByRole('tree');
-    expect(tree.textContent).toContain('name: "app"');
-    // The third level, react's object, starts folded, saying how many entries it holds.
-    const react = within(tree).getByRole('button', { name: /react/ });
-    expect(react.textContent).toContain('1 entry');
-    fireEvent.click(react);
-    expect(tree.textContent).toContain('version: "19"');
+    const closings = () =>
+      screen.getAllByRole('group').map((children) => children.nextElementSibling?.textContent);
+    expect(closings()).toEqual(['}', '],']);
+    fireEvent.click(screen.getByRole('button', { name: /items/ }));
+    expect(closings()).toEqual(['}']);
   });
 
   it('shows a long array a page at a time', () => {
@@ -81,11 +98,22 @@ describe('RenderedView', () => {
       />,
     );
     const more = screen.getByRole('button', { name: 'Show 5 more (5 left)' });
+    expect(more.parentElement?.previousElementSibling?.textContent).toBe(`${String(PAGE - 1)},`);
     fireEvent.click(more);
     expect(screen.queryByRole('button', { name: /more/ })).toBeNull();
-    expect(screen.getByRole('tree').textContent).toContain(
-      `${String(PAGE + 4)}: ${String(PAGE + 4)}`,
+    expect(JSON.parse(screen.getByRole('tree').textContent) as unknown).toEqual(items);
+  });
+
+  it.each([
+    ['yaml', 'items: [one, two]'],
+    ['toml', 'items = ["one", "two"]'],
+  ] as const)('keeps the tree labels and array indices for %s', (format, text) => {
+    render(
+      <RenderedView bridge={bridge()} path={`/w/list.${format}`} format={format} text={text} />,
     );
+    const tree = screen.getByRole('tree');
+    expect(tree.textContent).toContain('items: [');
+    expect(within(tree).getByText('"one"').closest('li')?.textContent).toBe('0: "one"');
   });
 
   it('renders CSV as a table with its header, SVG as an image, and says where a text fails to parse', () => {

@@ -68,7 +68,7 @@ export function RenderedView({ bridge, path, format, text, onOpenFile }: Rendere
           />
         </article>
       )}
-      {parsed.kind === 'tree' && <DataTree root={parsed.root} />}
+      {parsed.kind === 'tree' && <DataTree root={parsed.root} json={format === 'json'} />}
       {parsed.kind === 'table' && <DataTable rows={parsed.rows} />}
       {parsed.kind === 'svg' && (
         <div className="grid h-full min-h-0 place-items-center">

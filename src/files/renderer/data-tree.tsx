@@ -21,10 +21,10 @@ const valueColours = {
 // elements fold and unfold, a folded one saying how many entries it holds, keys and attributes in
 // ink, values in the syntax colours by type, and the first two levels open. Each holds its entries a
 // page at a time.
-export function DataTree({ root }: { root: DataNode }) {
+export function DataTree({ root, json }: { root: DataNode; json: boolean }) {
   return (
     <ul role="tree" className="font-mono text-[12px]/[1.7] text-ink select-text">
-      <TreeEntry node={root} label={null} level={0} />
+      <TreeEntry node={root} label={null} level={0} json={json} separator="" />
     </ul>
   );
 }
@@ -33,19 +33,23 @@ function TreeEntry({
   node,
   label,
   level,
+  json,
+  separator,
 }: {
   node: DataNode;
   label: string | null;
   level: number;
+  json: boolean;
+  separator: '' | ',';
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(level < OPEN_LEVELS);
   const [shown, setShown] = useState(PAGE);
-  const children = childrenOf(node);
+  const children = childrenOf(node, json);
   const key =
     label === null ? null : (
       <>
-        <span className="text-ink">{label}</span>
+        <span className="whitespace-pre-wrap text-ink">{json ? JSON.stringify(label) : label}</span>
         <span className="text-faint">: </span>
       </>
     );
@@ -58,10 +62,12 @@ function TreeEntry({
       >
         {key}
         <Leaf node={node} />
+        {separator && <span className="text-faint">{separator}</span>}
       </li>
     );
   }
   const count = children.length;
+  const closing = closingOf(node) + separator;
   return (
     <li role="treeitem" aria-selected={false} aria-expanded={open}>
       <button
@@ -81,47 +87,55 @@ function TreeEntry({
             <span className="text-faint">
               {' '}
               {t('files.tree.count', { count })}
-              {closingOf(node)}
+              {closing}
             </span>
           )}
         </span>
       </button>
       {open && (
-        <ul role="group" className="ml-[7px] border-l border-dashed border-line pl-[9px]">
-          {children.slice(0, shown).map(([childLabel, child], index) => (
-            <TreeEntry key={index} node={child} label={childLabel} level={level + 1} />
-          ))}
-          {count > shown && (
-            <li>
-              <button
-                type="button"
-                onClick={() => {
-                  setShown(shown + PAGE);
-                }}
-                className="ml-[18px] rounded-sm px-1 text-faint hover:bg-hover hover:text-ink"
-              >
-                {t('files.tree.more', {
-                  count: Math.min(PAGE, count - shown),
-                  left: count - shown,
-                })}
-              </button>
-            </li>
-          )}
-          <li className="pl-[18px] text-faint">{closingOf(node)}</li>
-        </ul>
+        <>
+          <ul role="group" className="ml-[7px] border-l border-dashed border-line pl-[9px]">
+            {children.slice(0, shown).map(([childLabel, child], index) => (
+              <TreeEntry
+                key={index}
+                node={child}
+                label={childLabel}
+                level={level + 1}
+                json={json}
+                separator={json && index + 1 < count ? ',' : ''}
+              />
+            ))}
+            {count > shown && (
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShown(shown + PAGE);
+                  }}
+                  className="ml-[18px] rounded-sm px-1 text-faint hover:bg-hover hover:text-ink"
+                >
+                  {t('files.tree.more', {
+                    count: Math.min(PAGE, count - shown),
+                    left: count - shown,
+                  })}
+                </button>
+              </li>
+            )}
+          </ul>
+          <div className="pl-[18px] text-faint">{closing}</div>
+        </>
       )}
     </li>
   );
 }
 
-// What an object, array or element holds, each entry with its label: a key, an index, or none for
-// an element's children; null for a value.
-function childrenOf(node: DataNode): [string | null, DataNode][] | null {
+// Object entries have keys. JSON array items and XML children have no label. Other arrays show indices.
+function childrenOf(node: DataNode, json: boolean): [string | null, DataNode][] | null {
   switch (node.kind) {
     case 'object':
       return node.entries;
     case 'array':
-      return node.items.map((item, index) => [String(index), item]);
+      return node.items.map((item, index) => [json ? null : String(index), item]);
     case 'element':
       return node.children.map((child) => [null, child]);
     default:
