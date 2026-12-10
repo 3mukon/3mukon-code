@@ -27,8 +27,8 @@ export interface MarkdownProps {
   // Follows a link that is neither a web link nor a link within the text, such as a path to another
   // file; without it, the window leaves such a link alone.
   onLink?: (href: string) => void;
-  // A document's headings, each a size of its own, as a file shows; otherwise the activity's, at the
-  // text's size.
+  // A document's look, as a file shows: headings each a size of its own, and text at a readable width
+  // beside tables that may take the whole width; otherwise the activity's, at the text's size.
   document?: boolean;
   // Draws a code block, given its text and the language it names and the block as drawn, such as with
   // actions beside it; without it, or where it gives the block back, the block shows as it is.
@@ -110,7 +110,7 @@ function componentsFor({
       </code>
     ),
     table: ({ children }) => (
-      <div className="my-2 overflow-x-auto">
+      <div className="markdown-table my-2 overflow-x-auto">
         <table className="border-collapse">{children}</table>
       </div>
     ),
@@ -187,7 +187,7 @@ export const Markdown = memo(function Markdown({
       }),
     [image, onLink, document, codeBlock],
   );
-  return (
+  const blocks = (
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[
@@ -200,4 +200,6 @@ export const Markdown = memo(function Markdown({
       {withMathDelimiters(text)}
     </ReactMarkdown>
   );
+  // A document's blocks sit in a box of their own, whose style gives their widths (markdown.css).
+  return document === true ? <div className="markdown-document">{blocks}</div> : blocks;
 });

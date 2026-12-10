@@ -86,9 +86,21 @@ export function parseData(
   }
 }
 
+// A number as a JSON text writes it, which JavaScript's own numbers can round or overflow, as with
+// 12345678901234567891, 1.50 or 1e400.
+class JsonNumber {
+  constructor(readonly source: string) {}
+}
+
+// Keeps each number of a JSON text as written: the engine gives the reviver its source beside it.
+function keepNumbers(_key: string, value: unknown, context?: { source?: string }): unknown {
+  return typeof value === 'number' ? new JsonNumber(context?.source ?? String(value)) : value;
+}
+
 // A value JSON.parse, YAML or TOML gives, as a tree.
 export function nodeOf(value: unknown): DataNode {
   if (value === null || value === undefined) return { kind: 'value', type: 'null', text: 'null' };
+  if (value instanceof JsonNumber) return { kind: 'value', type: 'number', text: value.source };
   if (Array.isArray(value)) return { kind: 'array', items: value.map(nodeOf) };
   if (value instanceof Date) return { kind: 'value', type: 'date', text: dateText(value) };
   switch (typeof value) {
@@ -120,7 +132,7 @@ function dateText(date: Date): string {
 
 function parseJson(text: string): Parsed<DataNode> {
   try {
-    return { ok: true, value: nodeOf(JSON.parse(text)) };
+    return { ok: true, value: nodeOf(JSON.parse(text, keepNumbers)) };
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     const at = /\(line (\d+) column (\d+)\)/.exec(message);

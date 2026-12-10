@@ -71,6 +71,48 @@ describe('RenderedView', () => {
     expect(JSON.parse(tree.textContent) as unknown).toEqual(data);
   });
 
+  it('shows each JSON array item’s index from an attribute, which the tree’s text leaves out', () => {
+    const data = { list: ['a', { b: true }], nested: [[1]] };
+    render(
+      <RenderedView
+        bridge={bridge()}
+        path="/w/list.json"
+        format="json"
+        text={JSON.stringify(data)}
+      />,
+    );
+    const tree = screen.getByRole('tree');
+    // The third level starts folded: open it, an object and an array.
+    for (const folded of within(tree).getAllByRole('button', { name: /1 entry/ })) {
+      fireEvent.click(folded);
+    }
+    const indices = Array.from(tree.querySelectorAll('[data-index]'));
+    expect(indices.map((index) => index.getAttribute('data-index'))).toEqual([
+      '0: ',
+      '1: ',
+      '0: ',
+      '0: ',
+    ]);
+    // The style draws each, and they hold no text that a copy would take.
+    expect(indices.every((index) => index.textContent === '')).toBe(true);
+    expect(indices[0]?.className).toContain('before:content-[attr(data-index)]');
+    expect(JSON.parse(tree.textContent) as unknown).toEqual(data);
+  });
+
+  it('shows each JSON number as the file writes it', () => {
+    render(
+      <RenderedView
+        bridge={bridge()}
+        path="/w/numbers.json"
+        format="json"
+        text='{"id": 12345678901234567891, "price": 1.50, "far": 1e400}'
+      />,
+    );
+    expect(screen.getByRole('tree').textContent).toBe(
+      '{"id": 12345678901234567891,"price": 1.50,"far": 1e400}',
+    );
+  });
+
   it('closes each expanded container after its indented children', () => {
     render(
       <RenderedView

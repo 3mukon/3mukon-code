@@ -35,8 +35,10 @@ test('files of common formats open rendered, with a toggle to their raw text, an
     ].join('\n\n'),
   );
   writeFileSync(join(folder, 'table.csv'), 'Name,Value\nExample,Paper\n');
-  const settingsData = { theme: 'ink', panels: { 'left  "panel"': { width: 220 } } };
-  writeFileSync(join(folder, 'settings.json'), JSON.stringify(settingsData));
+  // Its id is a number that JavaScript's own numbers would round.
+  const settingsText =
+    '{"theme": "ink", "id": 12345678901234567891, "recent": ["README.md", "table.csv"], "panels": {"left  \\"panel\\"": {"width": 220}}}';
+  writeFileSync(join(folder, 'settings.json'), settingsText);
   writeFileSync(join(folder, 'feed.xml'), '<feed>\n  <title>News</entry>\n</feed>\n');
   writeFileSync(
     join(folder, 'mark.svg'),
@@ -72,6 +74,12 @@ test('files of common formats open rendered, with a toggle to their raw text, an
           (box: { scrollWidth: number; clientWidth: number }) => box.scrollWidth > box.clientWidth,
         );
       await expect.poll(tableOverflows).toBe(false);
+      // The text keeps a readable width, 46rem at the window's root size of 16px, while the table
+      // takes the room beside it.
+      const prose = await readme.getByText('Use inline code in a sentence.').boundingBox();
+      const table = await tableViewport.boundingBox();
+      expect(prose?.width).toBeCloseTo(46 * 16, 0);
+      expect(table?.width ?? 0).toBeGreaterThan(46 * 16);
       await readme.focus();
       await window.keyboard.press('Meta+d');
       await expect.poll(tableOverflows).toBe(true);
@@ -132,7 +140,32 @@ test('files of common formats open rendered, with a toggle to their raw text, an
       const left = settingsTree.getByRole('button', { name: /left/ });
       await expect(left).toContainText('1 entry');
       await left.click();
-      expect(JSON.parse(await settingsTree.innerText()) as unknown).toEqual(settingsData);
+      // What a selection of the expanded tree copies parses, its numbers as the file writes them.
+      const copied = await settingsTree.evaluate(
+        (tree: {
+          ownerDocument: {
+            getSelection(): {
+              selectAllChildren(node: unknown): void;
+              toString(): string;
+              removeAllRanges(): void;
+            } | null;
+          };
+        }) => {
+          const selection = tree.ownerDocument.getSelection();
+          selection?.selectAllChildren(tree);
+          const text = selection?.toString() ?? '';
+          selection?.removeAllRanges();
+          return text;
+        },
+      );
+      expect(JSON.parse(copied) as unknown).toEqual(JSON.parse(settingsText));
+      expect(copied).toContain('"id": 12345678901234567891,');
+      // Each item of its array shows its index, which the style draws and the copy left out.
+      const indices = settingsTree.locator('[data-index]');
+      await expect(indices).toHaveCount(2);
+      for (const index of await indices.all()) {
+        expect((await index.boundingBox())?.width ?? 0).toBeGreaterThan(0);
+      }
       // XML that does not parse opens raw; its rendered view says where it fails.
       await open('feed.xml');
       const feed = main.getByRole('region', { name: 'feed.xml' });

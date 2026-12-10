@@ -87,7 +87,7 @@ The main process's menus and questions show in the page, in the app's own look, 
 - The appearance follows the Appearance setting: System, which follows macOS, Light or Dark.
 - The system's fonts, SF Pro and SF Mono, and Lucide's icons (ADR-0007).
 - Messages and Markdown files render with the same renderer, with math and highlighted code (ADR-0010, ADR-0018).
-- Markdown files and presented Markdown use the width inside the panel's padding. A table scrolls horizontally when its columns need more room.
+- Markdown files and presented Markdown keep their text at a readable width, 46rem. A table may use the width inside the panel's padding, and scrolls horizontally when its columns need more room.
 
 ## Language
 

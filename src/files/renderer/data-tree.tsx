@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight } from '../../ui/renderer/icons';
 import type { DataNode } from './formats';
@@ -17,10 +17,15 @@ const valueColours = {
   date: 'text-[var(--syntax-constant)]',
 } as const;
 
+// What names an entry: an object's key, which a copy of the tree keeps, or an array item's index,
+// which a JSON tree only shows, since JSON writes none; null for an element's children.
+type Label = { text: string; copied: boolean } | null;
+
 // A data file as a folding tree (ADR-0018), as browsers show JSON and XML: objects, arrays and
 // elements fold and unfold, a folded one saying how many entries it holds, keys and attributes in
 // ink, values in the syntax colours by type, and the first two levels open. Each holds its entries a
-// page at a time.
+// page at a time. A JSON tree reads as JSON, so that a copy of it parses: its keys quoted, its
+// numbers as written, and its array indices drawn by the style, which a copy leaves out.
 export function DataTree({ root, json }: { root: DataNode; json: boolean }) {
   return (
     <ul role="tree" className="font-mono text-[12px]/[1.7] text-ink select-text">
@@ -37,7 +42,7 @@ function TreeEntry({
   separator,
 }: {
   node: DataNode;
-  label: string | null;
+  label: Label;
   level: number;
   json: boolean;
   separator: '' | ',';
@@ -45,13 +50,19 @@ function TreeEntry({
   const { t } = useTranslation();
   const [open, setOpen] = useState(level < OPEN_LEVELS);
   const [shown, setShown] = useState(PAGE);
-  const children = childrenOf(node, json);
+  const children = useMemo(() => childrenOf(node, json), [node, json]);
   const key =
-    label === null ? null : (
+    label === null ? null : label.copied ? (
       <>
-        <span className="whitespace-pre-wrap text-ink">{json ? JSON.stringify(label) : label}</span>
+        <span className="whitespace-pre-wrap text-ink">{label.text}</span>
         <span className="text-faint">: </span>
       </>
+    ) : (
+      // Drawn from its attribute by the style, which no selection or copy of the tree includes.
+      <span
+        data-index={`${label.text}: `}
+        className="text-faint before:content-[attr(data-index)]"
+      />
     );
   if (children === null) {
     return (
@@ -129,13 +140,17 @@ function TreeEntry({
   );
 }
 
-// Object entries have keys. JSON array items and XML children have no label. Other arrays show indices.
-function childrenOf(node: DataNode, json: boolean): [string | null, DataNode][] | null {
+// What an object, array or element holds, each entry with what names it: a key, JSON's quoted; an
+// index, which JSON only shows; or none for an element's children. Null for a value.
+function childrenOf(node: DataNode, json: boolean): [Label, DataNode][] | null {
   switch (node.kind) {
     case 'object':
-      return node.entries;
+      return node.entries.map(([key, entry]) => [
+        { text: json ? JSON.stringify(key) : key, copied: true },
+        entry,
+      ]);
     case 'array':
-      return node.items.map((item, index) => [json ? null : String(index), item]);
+      return node.items.map((item, index) => [{ text: String(index), copied: !json }, item]);
     case 'element':
       return node.children.map((child) => [null, child]);
     default:

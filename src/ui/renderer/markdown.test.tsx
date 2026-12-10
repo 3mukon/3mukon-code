@@ -74,6 +74,21 @@ describe('Markdown', () => {
     expect(screen.getByTestId('drawn').textContent).toBe('chart:img/chart.png');
   });
 
+  it('sets a document’s blocks in a box whose style keeps its text at a readable width beside its tables', () => {
+    const text = 'Text\n\n| a |\n| - |\n| b |';
+    const { container, rerender } = render(<Markdown text={text} document />);
+    const box = container.firstElementChild;
+    expect(box?.className).toBe('markdown-document');
+    expect(Array.from(box?.children ?? []).map((block) => block.className)).toEqual([
+      'my-2 first:mt-0 last:mb-0',
+      'markdown-table my-2 overflow-x-auto',
+    ]);
+    // The activity's text has no such box: its blocks sit in whatever holds them.
+    rerender(<Markdown text={text} />);
+    expect(container.querySelector('.markdown-document')).toBeNull();
+    expect(container.firstElementChild?.tagName).toBe('P');
+  });
+
   it('sets headings at a document’s sizes when asked, and at the activity’s otherwise', () => {
     const { rerender } = render(<Markdown text="# Title" />);
     expect(screen.getByRole('heading').tagName).toBe('H3');

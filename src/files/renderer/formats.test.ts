@@ -38,6 +38,25 @@ describe('the data formats', () => {
     });
   });
 
+  it('keeps each JSON number as the text writes it, which JavaScript’s numbers would change', () => {
+    const number = (text: string) => ({ kind: 'value', type: 'number', text });
+    expect(
+      parseData('json', '{"id": 12345678901234567891, "price": 1.50, "far": 1e400, "zero": -0}'),
+    ).toEqual({
+      ok: true,
+      value: {
+        kind: 'object',
+        entries: [
+          ['id', number('12345678901234567891')],
+          ['price', number('1.50')],
+          ['far', number('1e400')],
+          ['zero', number('-0')],
+        ],
+      },
+    });
+    expect(parseData('json', '2.50E+3')).toEqual({ ok: true, value: number('2.50E+3') });
+  });
+
   it('reads YAML, a stream of documents as an array of them, and says where it fails', () => {
     expect(parseData('yaml', 'name: app\nports: [80, 443]\n')).toEqual({
       ok: true,
