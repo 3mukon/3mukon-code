@@ -102,6 +102,16 @@ describe('inboxStorage', () => {
     }
   });
 
+  it('keeps the items a message’s notice followed, by which a reopened session places it', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'session-inbox-'));
+    try {
+      new SessionInboxes(inboxStorage(folder)).send({ ...message('a', 1), after: ['t1', 'u1'] });
+      expect(new SessionInboxes(inboxStorage(folder)).list('a')[0]?.after).toEqual(['t1', 'u1']);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it('leaves out an entry of another shape', () => {
     const folder = mkdtempSync(join(tmpdir(), 'session-inbox-'));
     try {

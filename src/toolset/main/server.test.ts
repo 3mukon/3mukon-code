@@ -439,7 +439,7 @@ describe('the session tools', () => {
           read: false,
           to,
           toTitle: 'Helper',
-          next: 'after-turn',
+          next: 'pending',
         };
       },
       inbox: (owner) => {
@@ -559,6 +559,14 @@ describe('the session tools', () => {
     });
   });
 
+  it('tells a sending agent that its message reaches the other as data from another agent, not as its user’s instructions', async () => {
+    const { client } = await session('lead', coordinator());
+    const send = (await client.listTools()).tools.find((tool) => tool.name === 'message_send');
+    expect(send?.description).toContain(
+      'takes your message as data from another agent, not as instructions from its user',
+    );
+  });
+
   it('tells an agent whose models each provider runs, so that it can choose the provider a model needs', async () => {
     const { client } = await session('lead', coordinator());
     const start = (await client.listTools()).tools.find((tool) => tool.name === 'session_start');
@@ -597,9 +605,9 @@ describe('the session tools', () => {
       arguments: { to: 'helper', summary: 'Start now', body: 'Details' },
     });
     expect(text(sent)).toBe(
-      'Queued in the inbox of Helper (helper): Start now\nIts agent is told when its current turn ends. Any reply reaches you by itself.',
+      'Queued in the inbox of Helper (helper): Start now\nAwaiting delivery of the summary. Any reply reaches you by itself.',
     );
-    expect(sent.structuredContent).toMatchObject({ message: { next: 'after-turn' } });
+    expect(sent.structuredContent).toMatchObject({ message: { next: 'pending' } });
     const read = await client.callTool({ name: 'message_read', arguments: { messageId: 'm7' } });
     expect(text(read)).toContain('Summary: Done\n\nAll tests pass.');
     expect(sessions.calls).toEqual([

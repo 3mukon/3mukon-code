@@ -35,6 +35,12 @@ export interface InboxNotice {
   report?: InboxReport;
 }
 
+// Status belongs to the recipient's activity. The model receives only the notice itself.
+// Older provider histories contain delivered notices without an explicit status.
+export interface InboxActivityNotice extends InboxNotice {
+  status?: 'queued' | 'told' | 'read';
+}
+
 // Who a message is from, in the words the agent reads in its tools' results: the session that sent
 // it, or, for a report, the app on the session it names.
 export function senderWords(notice: InboxNotice): string {

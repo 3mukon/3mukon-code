@@ -140,6 +140,9 @@ export interface ProviderSession {
   // user's, as the notice of new messages to an idle session does (ADR-0036); resolves once the
   // provider has taken it, and refuses while a turn runs. Set only beside supportsHostContext.
   deliverContext?(context: HostTurnContext, delivery: HostContextDelivery): Promise<void>;
+  // Offers host notices to the current turn without reporting user input or starting a turn.
+  // The adapter settles the delivery on native confirmation, or releases it for fallback.
+  steerContext?(context: HostTurnContext, delivery: HostContextDelivery): void | Promise<void>;
   // Ends the session and its provider process; a closed event follows.
   close(): Promise<void>;
 }
@@ -178,11 +181,11 @@ export interface InboxEntry extends InboxNotice {
 }
 
 // What happens next to a message just sent, as its receipt says (ADR-0047): its agent has been told;
-// the app is telling it now; it is told when its current turn ends, or at the session's next turn,
+// the app is telling it now; notification is pending, or waits for the session's next turn,
 // where the app cannot tell it sooner; or its closed session is resuming to tell it, or resumes once
 // its parent has a free child slot.
 export type SentNext =
-  'told' | 'telling' | 'after-turn' | 'next-turn' | 'resuming' | 'waiting-for-slot';
+  'told' | 'telling' | 'pending' | 'next-turn' | 'resuming' | 'waiting-for-slot';
 
 // The receipt at the time of sending, which says what happens next to the message, since a summary
 // usually reaches its agent after the call returns.

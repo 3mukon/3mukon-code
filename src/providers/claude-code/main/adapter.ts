@@ -40,7 +40,7 @@ import {
   presentationContext,
   selectPresentationNotices,
 } from '../../../sessions/shared/host-context';
-import { inboxContext, INBOX_CONTEXT_TITLE } from '../../../sessions/shared/inbox';
+import { inboxContext, INBOX_CONTEXT, INBOX_CONTEXT_TITLE } from '../../../sessions/shared/inbox';
 import type {
   ApprovalAnswer,
   MessageImage,
@@ -534,6 +534,9 @@ interface Connection {
   // may not echo, as it echoes a message with text: its delivery is accepted, too, as the turn's
   // first output comes.
   contextOnly?: string;
+  // The notice steered into a running turn, until Claude Code acknowledges it, in that turn or in one
+  // of its own after it; one at a time.
+  inboxInput?: string;
   readonly access?: ToolsetAccess;
   // What the toolset last heard of the model's image input.
   images?: Availability['images'];
@@ -551,6 +554,10 @@ function acknowledgeInput(connection: Connection, message: SDKMessage): void {
   let failed = false;
   if (message.type === 'user' && message.uuid) {
     ids = [message.uuid];
+  } else if (message.type === 'system' && message.subtype === 'status') {
+    // Recent CLIs name the inputs folded into the upcoming request on its status frame.
+    if (!('user_message_uuids' in message) || !Array.isArray(message.user_message_uuids)) return;
+    ids = message.user_message_uuids.filter((id): id is string => typeof id === 'string');
   } else if (
     message.type === 'assistant' ||
     message.type === 'stream_event' ||
@@ -571,9 +578,23 @@ function acknowledgeInput(connection: Connection, message: SDKMessage): void {
     const delivery = connection.deliveries.get(id);
     if (failed) delivery?.failed();
     else delivery?.accepted();
-    connection.deliveries.delete(id);
-    if (connection.contextOnly === id) delete connection.contextOnly;
+    forget(connection, id);
   }
+}
+
+// Refuses the deliveries of the inputs that Claude Code will never take, as `refused` picks them.
+function refuse(connection: Connection, refused: (id: string) => boolean): void {
+  for (const [id, delivery] of connection.deliveries) {
+    if (!refused(id)) continue;
+    delivery.failed();
+    forget(connection, id);
+  }
+}
+
+function forget(connection: Connection, id: string): void {
+  connection.deliveries.delete(id);
+  if (connection.contextOnly === id) delete connection.contextOnly;
+  if (connection.inboxInput === id) delete connection.inboxInput;
 }
 
 class ClaudeCodeSession implements ProviderSession {
@@ -649,7 +670,8 @@ class ClaudeCodeSession implements ProviderSession {
     if (this.closed) throw new Error('The session is closed.');
     // During a turn, Claude Code takes the message into it between tool calls, or else runs it as the
     // next turn once the running one ends.
-    if (!this.turnRunning) {
+    const duringTurn = this.turnRunning;
+    if (!duringTurn) {
       this.turnRunning = true;
       this.onEvent({ type: 'turn-started' });
     }
@@ -660,7 +682,7 @@ class ClaudeCodeSession implements ProviderSession {
       text,
       ...(images.length === 0 ? {} : { images }),
     });
-    this.push(withImages(text, images), context, delivery);
+    this.push(withImages(text, images), context, delivery, duringTurn);
   }
 
   // A turn of the app's own with the host context alone, as the notice of new messages (ADR-0036):
@@ -674,6 +696,20 @@ class ClaudeCodeSession implements ProviderSession {
     this.connection.contextOnly = this.push([], context, delivery);
   }
 
+  steerContext(context: HostTurnContext, delivery: HostContextDelivery): void {
+    if (
+      this.closed ||
+      this.switching !== null ||
+      this.interrupting ||
+      !this.turnRunning ||
+      this.connection.inboxInput
+    ) {
+      delivery.failed();
+      return;
+    }
+    this.connection.inboxInput = this.push([], context, delivery, true);
+  }
+
   // Sends Claude Code a user message of the content given, after the host context's blocks, each a
   // document of its own: the presentation state, then the notices of new messages. Their delivery
   // is accepted once Claude Code has taken the message, as it says.
@@ -681,6 +717,7 @@ class ClaudeCodeSession implements ProviderSession {
     content: ReturnType<typeof withImages>,
     context?: HostTurnContext,
     delivery?: HostContextDelivery,
+    duringTurn = false,
   ): string {
     // From its first message on, Claude Code keeps a transcript that a new process can continue.
     this.settings.resume = true;
@@ -700,12 +737,21 @@ class ClaudeCodeSession implements ProviderSession {
     else delivery?.accepted([]);
     const blocks = [
       ...(host ? [documentBlock(host, 'App presentation state')] : []),
-      ...(inbox ? [documentBlock(inbox, INBOX_CONTEXT_TITLE)] : []),
+      ...(inbox ? [documentBlock(duringTurn ? INBOX_CONTEXT : inbox, INBOX_CONTEXT_TITLE)] : []),
+      // The CLI folds text and images into the next tool round but drops document data there.
+      // The preceding marker identifies this particular text block when replaying the input.
+      ...(inbox && duringTurn ? [{ type: 'text' as const, text: inbox }] : []),
     ];
     const only = content.length === 1 ? content[0] : undefined;
     this.connection.input.push({
       type: 'user',
       uuid,
+      ...(duringTurn && inbox && content.length === 0
+        ? {
+            client_composed: true as const,
+            origin: { kind: 'task-notification' as const, subkind: 'session-inbox' as const },
+          }
+        : {}),
       message: {
         role: 'user',
         content: blocks.length === 0 && only?.type === 'text' ? only.text : [...blocks, ...content],
@@ -715,12 +761,24 @@ class ClaudeCodeSession implements ProviderSession {
     return uuid;
   }
 
+  // An interrupt stops the turn but not the inputs still waiting in Claude Code's queue, which run
+  // after it unless cancelled, as the interrupt's receipt lists them: their deliveries stay open for
+  // their acknowledgements, and the rest are refused. With nothing running, only a notice steered
+  // into the turn that has ended still waits there, and it runs as before.
   async interrupt(): Promise<void> {
-    for (const delivery of this.connection.deliveries.values()) delivery.failed();
-    this.connection.deliveries.clear();
-    if (!this.turnRunning) return;
+    const { connection } = this;
+    if (!this.turnRunning) {
+      refuse(connection, (id) => id !== connection.inboxInput);
+      return;
+    }
     this.interrupting = true;
-    await this.connection.query.interrupt();
+    let waiting = new Set<string>();
+    try {
+      const receipt = await connection.query.interrupt();
+      waiting = new Set(receipt?.still_queued ?? []);
+    } finally {
+      refuse(connection, (id) => !waiting.has(id));
+    }
   }
 
   answerApproval(requestId: string, answer: ApprovalAnswer): Promise<void> {
@@ -1113,6 +1171,9 @@ class ClaudeCodeSession implements ProviderSession {
             if (receipt) connection.access?.result?.(name, block.tool_use_id, receipt);
           }
         }
+        // Claude Code counts only the user's queued messages here. A notice steered into the turn that
+        // the turn did not take stays in its queue and runs in a turn of its own, as a background
+        // task's notice does, whose acknowledgement settles its delivery.
         if (message.type === 'result') this.followUp = (message.queued_turn_count ?? 0) > 0;
         this.hearAccount(message);
         for (const event of this.translator.live(message)) this.emit(event);

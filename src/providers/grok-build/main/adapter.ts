@@ -68,6 +68,10 @@ import { currentChoices, grokServerName, toolArguments, Translator } from './tra
 import {
   completedTurn,
   INTERJECT,
+  INBOX_PREFIX,
+  INTERJECTION,
+  interjectionEcho,
+  type InterjectionEcho,
   interjectionText,
   parseQueueChanged,
   parseSessionNotice,
@@ -150,6 +154,7 @@ interface Handlers {
   ): Promise<RequestPermissionResponse>;
   question(params: AskUserQuestionParams, signal: AbortSignal): Promise<AskUserQuestionResult>;
   queueChanged(params: QueueChanged): void;
+  interjection(params: InterjectionEcho): void;
   notice(params: SessionNotice): void;
   // Grok's catalog changed, as when its first fetch lands: the model state it now holds.
   models(modelState: unknown): void;
@@ -340,6 +345,13 @@ async function connectGrok(
     .onNotification(QUEUE_CHANGED, parseQueueChanged, ({ params }) => {
       handlers.queueChanged(params);
     })
+    .onNotification(
+      INTERJECTION,
+      (params: unknown) => interjectionEcho.parse(params),
+      ({ params }) => {
+        handlers.interjection(params);
+      },
+    )
     .onNotification(SESSION_NOTICE, parseSessionNotice, ({ params }) => {
       handlers.notice(params);
     })
@@ -400,6 +412,7 @@ async function withGrok<Result>(
     permission: () => Promise.resolve(cancelledPermission),
     question: () => Promise.resolve(cancelledQuestion),
     queueChanged: () => undefined,
+    interjection: () => undefined,
     notice: () => undefined,
     models: () => undefined,
   });
@@ -724,6 +737,10 @@ class GrokSession implements ProviderSession {
       : undefined;
   }
   private readonly deliveries = new Set<HostContextDelivery>();
+  private readonly inboxInterjections = new Map<
+    string,
+    { text: string; delivery: HostContextDelivery }
+  >();
   // The messages of the prompt that opened the running turn, with the presentation notices it carried,
   // which Grok's first output for the turn accepts, so that the notices they gave show before what
   // the agent makes of them.
@@ -858,24 +875,36 @@ class GrokSession implements ProviderSession {
   }
 
   private interjected({ text, images, context, delivery }: Message): Promise<boolean> {
-    const content = [...contextBlocks(context), ...images.map(imageBlock)];
+    const inbox = inboxContext(context?.inboxNotices ?? []);
+    const presentationNotices = context?.presentationNotices ?? [];
+    const content = [...contextBlocks({ presentationNotices }), ...images.map(imageBlock)];
+    // On this path Grok drops embedded resources from the model request. Carry the marked summary
+    // in native text. Keep the user's own text separately recoverable in Grok's replay.
+    const input = inbox
+      ? INBOX_PREFIX + inbox + (text ? `\n\n${text}` : '')
+      : interjectionText(text, images.length);
+    const id = randomUUID();
     const params: InterjectParams = {
       sessionId: this.sessionId,
-      text: interjectionText(text, images.length),
-      interjectionId: randomUUID(),
+      text: input,
+      interjectionId: id,
       ...(content.length === 0 ? {} : { content }),
     };
+    if (inbox && delivery) this.inboxInterjections.set(id, { text: input, delivery });
     return this.agent.connection.agent.request(INTERJECT, params).then(
       // This extension acknowledges a queue, not the model-facing turn record. Keep notices pending
       // for a result receipt or a full prompt response rather than claiming delivery from queueing.
       () => {
-        if (delivery) {
+        if (delivery && !inbox) {
           delivery.failed();
           this.deliveries.delete(delivery);
         }
         return true;
       },
-      () => false,
+      () => {
+        this.inboxInterjections.delete(id);
+        return false;
+      },
     );
   }
 
@@ -939,6 +968,7 @@ class GrokSession implements ProviderSession {
 
   // ACP has the client answer what is still open as cancelled once it cancels the turn.
   async interrupt(): Promise<void> {
+    this.releaseInterjections();
     this.opening = null;
     for (const delivery of this.deliveries) delivery.failed();
     this.deliveries.clear();
@@ -1039,6 +1069,32 @@ class GrokSession implements ProviderSession {
     this.onEvent({ type: 'turn-started' });
     this.deliveries.add(delivery);
     this.prompt([{ text: '', images: [], context, delivery }]);
+  }
+
+  async steerContext(context: HostTurnContext, delivery: HostContextDelivery): Promise<void> {
+    if (
+      !context.inboxNotices?.length ||
+      !this.turnRunning ||
+      this.closed ||
+      this.closing ||
+      this.switching
+    ) {
+      delivery.failed();
+      return;
+    }
+    this.deliveries.add(delivery);
+    if (
+      !(await this.interjected({ text: '', images: [], context, delivery })) &&
+      this.deliveries.delete(delivery)
+    )
+      delivery.failed();
+  }
+
+  private releaseInterjections(): void {
+    for (const { delivery } of this.inboxInterjections.values()) {
+      if (this.deliveries.delete(delivery)) delivery.failed();
+    }
+    this.inboxInterjections.clear();
   }
 
   // Grok keeps the title with the session in its history, which its own tools show.
@@ -1237,6 +1293,14 @@ class GrokSession implements ProviderSession {
         this.runningPrompt = runningPromptId ?? null;
         if (!this.turnRunning && this.runningPrompt !== null)
           this.followGrokTurn(this.runningPrompt);
+      },
+      interjection: ({ sessionId, interjectionId, text }) => {
+        if (!current() || this.replaying || sessionId !== this.sessionId) return;
+        const pending = this.inboxInterjections.get(interjectionId);
+        if (pending?.text !== text) return;
+        this.inboxInterjections.delete(interjectionId);
+        this.translator.endMessage();
+        if (this.deliveries.delete(pending.delivery)) pending.delivery.accepted([]);
       },
       notice: (notice) => {
         if (!current() || notice.sessionId !== this.sessionId) return;
@@ -1517,12 +1581,15 @@ class GrokSession implements ProviderSession {
   // level asked for during the turn takes over, and then the messages that no turn took start the next.
   private endTurn(event: TurnEnded, promptId?: string): void {
     if (this.closed || this.closing || !this.turnRunning) return;
+    const follows =
+      promptId !== undefined && this.runningPrompt !== null && this.runningPrompt !== promptId;
+    if (!follows) this.releaseInterjections();
     this.turnRunning = false;
     this.grokTurn = null;
     this.withdrawAll();
     this.translator.endMessage();
     this.onEvent(event);
-    if (promptId !== undefined && this.runningPrompt !== null && this.runningPrompt !== promptId) {
+    if (follows && this.runningPrompt !== null) {
       this.followGrokTurn(this.runningPrompt);
       return;
     }
@@ -1554,6 +1621,7 @@ class GrokSession implements ProviderSession {
   // The session has ended: what is still open is cancelled, and closed is reported once.
   private finish(error: string | undefined): void {
     if (this.closed) return;
+    this.releaseInterjections();
     this.withdrawAll();
     this.closed = true;
     this.opening = null;

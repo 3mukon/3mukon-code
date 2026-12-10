@@ -5,6 +5,7 @@ import {
   initialSessionState,
   openRequests,
   sessionStatus,
+  timelineAnchors,
   type SessionState,
 } from './session-state';
 
@@ -499,5 +500,103 @@ describe('a search of the agent’s tools', () => {
     });
     state = applyEvent(state, { type: 'tool', id: 't1', status: 'completed' });
     expect(state.timeline).toMatchObject([{ type: 'tool', id: 't1', toolSearch: true }]);
+  });
+});
+
+describe('a message’s notice', () => {
+  const notice = (id: string, status: 'queued' | 'told' | 'read' = 'told') => ({
+    id,
+    from: 'c',
+    fromTitle: 'Review',
+    summary: id,
+    sentAt: 1,
+    status,
+  });
+  const order = (state: SessionState) =>
+    state.timeline.map((item) =>
+      item.type === 'inbox'
+        ? item.notices.map((shown) => shown.id).join('+')
+        : item.type === 'message' || item.type === 'tool'
+          ? item.id
+          : item.type,
+    );
+  const reopened = fold([
+    { type: 'message', id: 'u1', role: 'user', text: 'Start' },
+    { type: 'tool', id: 't1', title: 'Read' },
+    { type: 'message', id: 'a1', role: 'agent', text: 'Read it' },
+    { type: 'message', id: 'u2', role: 'user', text: 'Next' },
+  ]);
+
+  it('stands after the nearest of the items it followed that the timeline still has', () => {
+    const state = applyEvent(reopened, {
+      type: 'inbox',
+      notices: [notice('n1'), notice('n2', 'read'), notice('n3')],
+      // The first followed an item the history gives another id; the second followed the first.
+      after: { n1: ['streamed', 't1', 'u1'], n2: ['n1', 'a1'] },
+    });
+    expect(order(state)).toEqual(['u1', 't1', 'n1', 'n2', 'a1', 'u2', 'n3']);
+  });
+
+  it('goes before the message that carried it, or at the end, where it names no item the timeline has', () => {
+    const state = applyEvent(reopened, {
+      type: 'inbox',
+      notices: [notice('n1'), notice('n2')],
+      after: { n1: ['gone'] },
+      beforeMessage: 'u2',
+    });
+    expect(order(state)).toEqual(['u1', 't1', 'a1', 'n1+n2', 'u2']);
+  });
+
+  it('keeps its place as it advances', () => {
+    const shown = applyEvent(reopened, {
+      type: 'inbox',
+      notices: [notice('n1', 'queued')],
+      after: { n1: ['t1'] },
+    });
+    const read = applyEvent(shown, {
+      type: 'inbox',
+      notices: [notice('n1', 'read')],
+      after: { n1: ['u2'] },
+    });
+    expect(order(read)).toEqual(['u1', 't1', 'n1', 'a1', 'u2']);
+    expect(read.timeline[2]).toMatchObject({ notices: [{ status: 'read' }] });
+  });
+
+  it('records the latest items as it arrives, the latest first, an inbox item by its latest notice', () => {
+    const state = fold(
+      [
+        { type: 'inbox', notices: [notice('n1'), notice('n2')] },
+        { type: 'error', message: 'Overloaded' },
+        ...Array.from({ length: 12 }, (_, index) => ({
+          type: 'tool' as const,
+          id: `t${String(index)}`,
+          title: 'Read',
+        })),
+      ],
+      reopened,
+    );
+    expect(timelineAnchors(state)).toEqual([
+      't11',
+      't10',
+      't9',
+      't8',
+      't7',
+      't6',
+      't5',
+      't4',
+      't3',
+      't2',
+    ]);
+    expect(
+      timelineAnchors(
+        applyEvent(reopened, { type: 'inbox', notices: [notice('n1'), notice('n2')] }),
+      ),
+    ).toEqual(['n2', 'u2', 'a1', 't1', 'u1']);
+    expect(timelineAnchors(fold([{ type: 'error', message: 'Overloaded' }], reopened))).toEqual([
+      'u2',
+      'a1',
+      't1',
+      'u1',
+    ]);
   });
 });

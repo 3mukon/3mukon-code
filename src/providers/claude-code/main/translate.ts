@@ -1,5 +1,5 @@
 import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
-import { inboxNoticesOf } from '../../../sessions/shared/inbox';
+import { INBOX_CONTEXT, INBOX_CONTEXT_TITLE, inboxNoticesOf } from '../../../sessions/shared/inbox';
 import { isToolSearch, mcpCall, toolWords, type McpCall } from '../../../sessions/shared/tools';
 import type {
   FileChange,
@@ -206,9 +206,23 @@ export class Translator {
     if (typeof content === 'string') return userText(message.uuid, content);
     if (!Array.isArray(content)) return [];
     const blocks = content as Exclude<UserContent, string>;
-    const text = blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+    const marker = blocks.findIndex(
+      (block) =>
+        block.type === 'document' &&
+        block.title === INBOX_CONTEXT_TITLE &&
+        block.source.type === 'text' &&
+        block.source.data === INBOX_CONTEXT,
+    );
+    const marked = marker < 0 ? undefined : blocks[marker + 1];
+    const notices = marked?.type === 'text' ? inboxNoticesOf(marked.text) : undefined;
+    const text = blocks
+      .flatMap((block) =>
+        block.type === 'text' && !(notices && block === marked) ? [block.text] : [],
+      )
+      .join('\n');
     return [
       ...inboxOf(blocks),
+      ...(notices?.length ? [{ type: 'inbox' as const, notices }] : []),
       ...userText(message.uuid, text, imagesOf(blocks)),
       ...this.toolResults(blocks, undefined),
     ];

@@ -1332,6 +1332,25 @@ describe('a Codex session', () => {
     expect(events.filter((event) => event.type === 'turn-started')).toHaveLength(2);
   });
 
+  it('steers with a marked summary only and releases a refused steer to the host', async () => {
+    const { session, events } = await startSession();
+    await session.send('Continue the task');
+    const notice = { id: 'n1', from: 'child', fromTitle: 'Review', summary: 'Ready', sentAt: 1 };
+    const context = { presentationNotices: [], inboxNotices: [notice] };
+    const delivery = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.(context, delivery);
+    expect(current().params('turn/steer')).toMatchObject({
+      expectedTurnId: 'turn-1',
+      input: [{ text_elements: [{ placeholder: '3mukon-code:inbox' }] }],
+    });
+    expect(delivery.accepted).toHaveBeenCalledOnce();
+    failSteer = 'The turn cannot be steered';
+    await session.steerContext?.(context, delivery);
+    expect(delivery.failed).toHaveBeenCalledOnce();
+    expect(turnsStarted()).toBe(1);
+    expect(events.filter((e) => e.type === 'message' && e.role === 'user')).toHaveLength(1);
+  });
+
   it('gives the thread a name, which Codex keeps as the session’s title', async () => {
     const { session } = await startSession();
     await session.setTitle?.('Build fixes');

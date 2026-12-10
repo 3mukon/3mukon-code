@@ -15,7 +15,7 @@ import type {
   ToolKind,
   ToolStatus,
 } from './events';
-import type { InboxNotice } from './inbox';
+import type { InboxActivityNotice } from './inbox';
 import type { McpCall } from './tools';
 
 export type SessionStatus = 'idle' | 'running' | 'waiting' | 'closed';
@@ -57,7 +57,7 @@ export type TimelineItem =
       answer?: QuestionAnswer;
     }
   // Messages from other sessions the agent was told of, by their summaries (ADR-0036).
-  | { type: 'inbox'; notices: InboxNotice[] }
+  | { type: 'inbox'; notices: InboxActivityNotice[] }
   // A compaction of the conversation by the provider.
   | { type: 'compaction'; id: string; trigger?: 'auto' | 'manual' }
   // Without a message, the UI says in its own words that the turn failed; with `during`, what the app
@@ -295,27 +295,8 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
     }
     case 'resumed':
       return { ...state, closed: false, historyFailed: false };
-    case 'inbox': {
-      // Overlapping sends can carry the same notice before either has been acknowledged.
-      const seen = new Set(
-        state.timeline.flatMap((item) =>
-          item.type === 'inbox' ? item.notices.map((n) => n.id) : [],
-        ),
-      );
-      const notices = event.notices.filter((notice) => {
-        if (seen.has(notice.id)) return false;
-        seen.add(notice.id);
-        return true;
-      });
-      if (notices.length === 0) return state;
-      const item = { type: 'inbox' as const, notices };
-      const index =
-        event.beforeMessage === undefined ? -1 : find(state, 'message', event.beforeMessage);
-      if (index < 0) return append(state, item);
-      const timeline = [...state.timeline];
-      timeline.splice(index, 0, item);
-      return { ...state, timeline };
-    }
+    case 'inbox':
+      return updateInbox(state, event);
     // Once for each compaction, however often the provider reports it.
     case 'compaction':
       return find(state, 'compaction', event.id) >= 0
@@ -425,6 +406,82 @@ function endsRetrying(event: SessionEvent): boolean {
     default:
       return false;
   }
+}
+
+function updateInbox(
+  state: SessionState,
+  event: Extract<SessionEvent, { type: 'inbox' }>,
+): SessionState {
+  const incoming = new Map(event.notices.map((notice) => [notice.id, notice]));
+  const rank = { queued: 0, told: 1, read: 2 };
+  let changed = false;
+  const timeline = state.timeline.map((item) => {
+    if (item.type !== 'inbox') return item;
+    const notices = item.notices.map((previous) => {
+      const notice = incoming.get(previous.id);
+      if (notice === undefined) return previous;
+      incoming.delete(previous.id);
+      if (rank[notice.status ?? 'told'] <= rank[previous.status ?? 'told']) return previous;
+      return notice;
+    });
+    if (notices.every((notice, index) => notice === item.notices[index])) return item;
+    changed = true;
+    return { ...item, notices };
+  });
+  if (incoming.size > 0) {
+    // Each notice that has a place goes there in order, so that one can follow another put before it.
+    const unplaced: InboxActivityNotice[] = [];
+    for (const notice of incoming.values()) {
+      const index = anchorIndex(timeline, event.after?.[notice.id] ?? []);
+      if (index < 0) unplaced.push(notice);
+      else timeline.splice(index + 1, 0, { type: 'inbox', notices: [notice] });
+    }
+    if (unplaced.length > 0) {
+      const index =
+        event.beforeMessage === undefined
+          ? -1
+          : timeline.findIndex(
+              (item) => item.type === 'message' && item.id === event.beforeMessage,
+            );
+      timeline.splice(index < 0 ? timeline.length : index, 0, {
+        type: 'inbox',
+        notices: unplaced,
+      });
+    }
+    changed = true;
+  }
+  return changed ? { ...state, timeline } : state;
+}
+
+// How many of the items before it a message's notice names.
+const ANCHORS = 10;
+
+// The latest items of the timeline by their ids, the latest first, to put a message's notice after
+// as it arrives and again where a reopened session's history does not give it (ADR-0048). A history
+// can give an item another id than the session gave it live, such as the user's message, so a notice
+// names several, and the nearest of them the timeline still has places it. An inbox item goes by its
+// latest notice; an error has no id.
+export function timelineAnchors(state: SessionState): string[] {
+  const anchors: string[] = [];
+  for (let index = state.timeline.length - 1; index >= 0 && anchors.length < ANCHORS; index -= 1) {
+    const item = state.timeline[index];
+    const id = item?.type === 'inbox' ? item.notices.at(-1)?.id : item && itemId(item);
+    if (id !== undefined) anchors.push(id);
+  }
+  return anchors;
+}
+
+// Where the first of the anchors the timeline has stands, or -1 where it has none of them.
+function anchorIndex(timeline: readonly TimelineItem[], anchors: readonly string[]): number {
+  for (const anchor of anchors) {
+    const index = timeline.findLastIndex((item) =>
+      item.type === 'inbox'
+        ? item.notices.some((notice) => notice.id === anchor)
+        : itemId(item) === anchor,
+    );
+    if (index >= 0) return index;
+  }
+  return -1;
 }
 
 function withoutRetrying(state: SessionState): SessionState {

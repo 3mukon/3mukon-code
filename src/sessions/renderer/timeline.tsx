@@ -7,10 +7,11 @@ import {
   FoldVertical,
   Inbox,
   Layers,
+  MailOpen,
 } from '../../ui/renderer/icons';
 import { StatusDot, type Status } from '../../ui/renderer/status-dot';
 import type { MessageImage, Task } from '../shared/events';
-import type { InboxNotice, InboxReport } from '../shared/inbox';
+import type { InboxActivityNotice, InboxReport } from '../shared/inbox';
 import {
   openRequests,
   type RequestItem,
@@ -374,23 +375,36 @@ const reportIcons: Record<InboxReport, { Icon: typeof Inbox; look: string }> = {
   stopped: { Icon: CircleStop, look: 'text-del' },
 };
 
-// The new messages from other sessions the agent was told of (ADR-0036), as the app's and never as
-// the user's: each as a line with an inbox icon, its sender in the ink and its summary, in faint
-// type; a report of the app's own on a child (ADR-0042) names the child as what it reports on, with
-// an icon of what it reports.
-function InboxNotices({ notices }: { notices: readonly InboxNotice[] }) {
+// The new messages from other sessions (ADR-0036), as the app's and never as the user's: each as a
+// line with an inbox icon, its sender in the ink and its summary, in faint type; a report of the app's
+// own on a child (ADR-0042) names the child as what it reports on, with an icon of what it reports.
+// The icon also shows how far the message has come (ADR-0048), as a tool call's shows its state: in
+// the colour of what waits until the agent has been told of it, then at rest, and a message's opened
+// once the agent has read it. The words go to VoiceOver, and to the pointer over the icon.
+function InboxNotices({ notices }: { notices: readonly InboxActivityNotice[] }) {
   const { t } = useTranslation();
   return (
     <ul aria-label={t('sessions.inbox.notices')} className="my-3 flex flex-col gap-1 text-faint">
       {notices.map((notice) => {
+        const status = notice.status ?? 'told';
         const { Icon, look } =
-          notice.report === undefined ? { Icon: Inbox, look: '' } : reportIcons[notice.report];
+          notice.report === undefined
+            ? { Icon: status === 'read' ? MailOpen : Inbox, look: '' }
+            : reportIcons[notice.report];
+        const words = t(`sessions.inbox.${status}`);
         return (
           <li key={notice.id} className="flex items-start gap-2">
-            <Icon className={`mt-1 size-3.5 shrink-0 ${look}`} />
+            <span aria-hidden="true" title={words} className="mt-1 flex shrink-0">
+              <Icon
+                className={`size-3.5 transition-colors motion-reduce:transition-none ${
+                  status === 'queued' ? 'text-wait' : look
+                }`}
+              />
+            </span>
             <span className="min-w-0 wrap-anywhere">
               {t(notice.report === undefined ? 'sessions.inbox.from' : 'sessions.inbox.report')}{' '}
               <span className="text-ink">{notice.fromTitle}</span>: {notice.summary}
+              <span className="sr-only"> {words}</span>
             </span>
           </li>
         );

@@ -677,6 +677,131 @@ describe('a Claude Code session', () => {
     ).rejects.toThrow('turn is running');
   });
 
+  it('steers the running query with an inbox document and accepts only the matching input', async () => {
+    const { session, events } = await startSession();
+    await session.send('Continue the task');
+    const context = { presentationNotices: [], inboxNotices: [inboxNotice] };
+    const delivery = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.(context, delivery);
+    await waitFor(() => current().inputs.length === 2);
+    const input = current().inputs[1] as { uuid: string };
+    expect(input).toMatchObject({
+      origin: { kind: 'task-notification', subkind: 'session-inbox' },
+      message: {
+        content: [{ type: 'document', title: 'App inbox' }, { type: 'text' }],
+      },
+    });
+    expect(JSON.stringify(input)).toContain(inboxNotice.summary);
+    current().push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      uuid: 'a',
+      message: { id: 'a', content: [{ type: 'text', text: 'Working' }] },
+    });
+    await waitFor(() =>
+      events.some((event) => event.type === 'message' && event.text === 'Working'),
+    );
+    expect(delivery.accepted).not.toHaveBeenCalled();
+    // Claude Code counts only the user's queued messages, so the turn's result counts none, though
+    // the notice still waits in its queue.
+    current().push(result);
+    await waitFor(() => events.some((event) => event.type === 'turn-ended'));
+    expect(delivery.failed).not.toHaveBeenCalled();
+    // It then runs the notice in a turn of its own, which acknowledges it.
+    current().push(init);
+    await waitFor(() => events.filter((event) => event.type === 'turn-started').length === 2);
+    current().push({ ...result, user_message_uuids: [input.uuid] });
+    await waitFor(() => delivery.accepted.mock.calls.length === 1);
+    expect(delivery.failed).not.toHaveBeenCalled();
+    expect(
+      events.filter((event) => event.type === 'message' && event.role === 'user'),
+    ).toHaveLength(1);
+  });
+
+  it('keeps an interrupted turn’s inputs that Claude Code still holds, and refuses the rest', async () => {
+    const { session } = await startSession();
+    const sent = { accepted: vi.fn(), failed: vi.fn() };
+    await session.send(
+      'Continue the task',
+      [],
+      { presentationNotices: [], inboxNotices: [{ ...inboxNotice, id: 'carried' }] },
+      sent,
+    );
+    const steered = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.({ presentationNotices: [], inboxNotices: [inboxNotice] }, steered);
+    await waitFor(() => current().inputs.length === 2);
+    const [, notice] = current().inputs as { uuid: string }[];
+    // The interrupt's receipt lists the steered notice as still waiting, so it runs after the turn.
+    current().interrupt.mockResolvedValueOnce({ still_queued: [notice?.uuid ?? ''] } as never);
+    await session.interrupt();
+    expect(sent.failed).toHaveBeenCalledOnce();
+    expect(steered.failed).not.toHaveBeenCalled();
+    current().push(init);
+    current().push({ ...result, user_message_uuids: [notice?.uuid ?? ''] });
+    await waitFor(() => steered.accepted.mock.calls.length === 1);
+  });
+
+  it('refuses what an interrupt that fails leaves unknown', async () => {
+    const { session } = await startSession();
+    await session.send('Continue the task');
+    const steered = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.({ presentationNotices: [], inboxNotices: [inboxNotice] }, steered);
+    await waitFor(() => current().inputs.length === 2);
+    current().interrupt.mockRejectedValueOnce(new Error('Claude Code has exited.'));
+    await expect(session.interrupt()).rejects.toThrow('Claude Code has exited.');
+    expect(steered.failed).toHaveBeenCalledOnce();
+  });
+
+  it('refuses an interrupted turn’s steered notice once Claude Code no longer holds it', async () => {
+    const { session, events } = await startSession();
+    await session.send('Continue the task');
+    const context = { presentationNotices: [], inboxNotices: [inboxNotice] };
+    const steered = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.(context, steered);
+    await waitFor(() => current().inputs.length === 2);
+    // A Claude Code without the receipt says nothing of what it holds.
+    await session.interrupt();
+    expect(steered.failed).toHaveBeenCalledOnce();
+    current().push(result);
+    await waitFor(() => events.some((event) => event.type === 'turn-ended'));
+    // The refused notice no longer holds the place of the turn's one steered notice.
+    await session.send('Start again');
+    const next = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.(context, next);
+    await waitFor(() => current().inputs.length === 4);
+    expect(next.failed).not.toHaveBeenCalled();
+  });
+
+  it('restores folded inbox text beside the original user text', async () => {
+    const provider = createClaudeCodeProvider({ gatewaysDir, install });
+    const text = JSON.stringify({ source: '3mukon-code:inbox', messages: [inboxNotice] });
+    vi.mocked(getSessionMessages).mockResolvedValueOnce([
+      {
+        type: 'user',
+        uuid: 'u1',
+        session_id: 's',
+        parent_tool_use_id: null,
+        parent_agent_id: null,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'document',
+              title: 'App inbox',
+              source: { type: 'text', media_type: 'text/plain', data: '3mukon-code:inbox' },
+            },
+            { type: 'text', text },
+            { type: 'text', text: 'Keep going' },
+          ],
+        },
+      },
+    ]);
+    expect(await provider.history('s', '/work')).toEqual([
+      { type: 'inbox', notices: [inboxNotice] },
+      { type: 'message', id: 'u1', role: 'user', text: 'Keep going' },
+    ]);
+  });
+
   it('accepts an inbox delivery with a user message when Claude names it on the reply without echoing it', async () => {
     const { session } = await startSession();
     const delivery = { accepted: vi.fn(), failed: vi.fn() };

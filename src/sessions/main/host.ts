@@ -17,6 +17,7 @@ import {
   initialSessionState,
   openRequests,
   sessionStatus,
+  timelineAnchors,
   type SessionState,
 } from '../shared/session-state';
 import type {
@@ -46,7 +47,13 @@ import type {
   SessionEventListener,
   StartOptions,
 } from './provider';
-import { CHILD_LIMIT, MESSAGE_LIMITS, type InboxNotice, type InboxReport } from '../shared/inbox';
+import {
+  CHILD_LIMIT,
+  MESSAGE_LIMITS,
+  type InboxActivityNotice,
+  type InboxNotice,
+  type InboxReport,
+} from '../shared/inbox';
 import { countedLevel, takesSandboxLevel, wider } from '../shared/levels';
 import { memoryInboxStorage, SessionInboxes, type InboxMessage } from './inbox';
 import type { SessionRecord, SessionRecords } from './records';
@@ -58,6 +65,7 @@ import { matchOf, memoryTextStorage, textOf, type TextStorage } from './texts';
 // How long a child that ends itself waits before it closes, so that the result of its call reaches
 // it.
 const SELF_END_MS = 1_000;
+export const INBOX_GRACE_MS = 5_000;
 const CHILD_LIMIT_REASON = `A session can have at most ${String(CHILD_LIMIT)} children running at once; end one first.`;
 
 // How long a provider has to list its models before the list fails.
@@ -126,6 +134,9 @@ interface Hosted {
   waking?: boolean;
   // The first notice in the most recent wake. A failed wake's own turn end cannot retry it in a loop.
   wakeNotice?: string;
+  inboxTimer?: ReturnType<typeof setTimeout>;
+  // One outstanding steer at a time. A refusal leaves the same batch to a natural result or idle turn.
+  inboxSteer?: { first: string; pending: boolean };
   // Notices offered to a provider in a turn, until it acknowledges or declines them.
   delivering?: Set<string>;
   // When the user last sent the session a message or a turn of it ended.
@@ -773,6 +784,7 @@ export class SessionHost {
 
   private async close(hosted: Hosted): Promise<void> {
     hosted.closedByHost = true;
+    this.clearInboxTimer(hosted);
     await hosted.automation?.close();
     hosted.stopWaiting?.();
     delete hosted.stopWaiting;
@@ -897,7 +909,21 @@ export class SessionHost {
       console.error('A session’s history could not be read:', error);
       past = { type: 'history', events: [], failed: true };
     }
-    if (this.sessions.get(hosted.id) === hosted) this.apply(hosted, past);
+    if (this.sessions.get(hosted.id) !== hosted) return;
+    this.apply(hosted, past);
+    // The inbox gives how far each message has come, and a message the history does not give stands
+    // where its notice first did, the oldest first (ADR-0048).
+    const messages = this.inboxes.list(hosted.id).sort((a, b) => a.sentAt - b.sentAt);
+    if (messages.length > 0) {
+      const after = messages.flatMap((message) =>
+        message.after === undefined ? [] : [[message.id, message.after] as const],
+      );
+      this.apply(hosted, {
+        type: 'inbox',
+        notices: messages.map(activityNoticeOf),
+        ...(after.length === 0 ? {} : { after: Object.fromEntries(after) }),
+      });
+    }
   }
 
   private recordAnswer(
@@ -941,6 +967,8 @@ export class SessionHost {
     this.report(hosted);
     if (TEXT_EVENTS.has(event.type)) this.keepText(hosted);
     if (event.type === 'turn-ended') {
+      this.clearInboxTimer(hosted);
+      delete hosted.inboxSteer;
       this.writeTitle(hosted);
       // Once the adapter has finished reporting the turn's end.
       queueMicrotask(() => {
@@ -948,6 +976,8 @@ export class SessionHost {
       });
     }
     if (event.type === 'closed') {
+      this.clearInboxTimer(hosted);
+      delete hosted.inboxSteer;
       this.ending.get(hosted.id)?.();
       this.ending.delete(hosted.id);
       delete hosted.delivering;
@@ -957,6 +987,10 @@ export class SessionHost {
         this.retryWaitingRecipients();
       });
     }
+    if (event.type === 'request-resolved')
+      queueMicrotask(() => {
+        this.wake(hosted);
+      });
     // What a child's parent hears of the child's turn's end or its close (ADR-0042), unless the host
     // closes the child itself.
     if (hosted.closedByHost !== true) {
@@ -983,7 +1017,7 @@ export class SessionHost {
     const title = this.titleOf(child) ?? child.provider;
     const full = reason?.trim() ?? '';
     const summary = reportSummary(report, title, full.replace(/\s+/g, ' '), byUser);
-    this.inboxes.send({
+    this.enqueue(parent, {
       from: child.id,
       fromTitle: title,
       to: parent.id,
@@ -992,7 +1026,6 @@ export class SessionHost {
       sentAt: Date.now(),
       report,
     });
-    this.notifyInbox(parent);
   }
 
   private isClosing(): boolean {
@@ -1045,18 +1078,16 @@ export class SessionHost {
       // A listing names each message's sender and summary, as a notice would, so it tells the agent of
       // those it had not been told of, and no notice repeats them.
       inbox: (owner) => {
-        this.caller(owner);
+        const hosted = this.caller(owner);
         const messages = this.inboxes.list(owner);
-        this.inboxes.told(
-          owner,
-          messages.filter((message) => message.toldAt === undefined).map((message) => message.id),
-        );
+        this.told(hosted, messages.filter((message) => message.toldAt === undefined).map(noticeOf));
         return messages.map(entryOf);
       },
       read: (owner, id) => {
-        this.caller(owner);
+        const hosted = this.caller(owner);
         const message = this.inboxes.read(owner, id);
         if (message === undefined) throw new Error('Your inbox has no message with that id.');
+        this.apply(hosted, { type: 'inbox', notices: [activityNoticeOf(message)] });
         return { ...entryOf(message), body: message.body };
       },
       notices: (owner) => {
@@ -1258,7 +1289,7 @@ export class SessionHost {
     if (Buffer.byteLength(body, 'utf8') > MESSAGE_LIMITS.bodyBytes) {
       throw new Error(`A message’s body holds at most ${String(MESSAGE_LIMITS.bodyBytes)} bytes.`);
     }
-    const message = this.inboxes.send({
+    const message = this.enqueue(target, {
       from: owner,
       fromTitle: this.titleOf(sender) ?? sender.provider,
       to,
@@ -1266,7 +1297,6 @@ export class SessionHost {
       body,
       sentAt: Date.now(),
     });
-    this.notifyInbox(target);
     return {
       ...entryOf(message),
       to,
@@ -1297,7 +1327,7 @@ export class SessionHost {
       target.state.turnRunning ||
       target.sending === true ||
       (target.waking === true && (target.delivering?.size ?? 0) > 0);
-    return tellable && busy ? 'after-turn' : 'next-turn';
+    return tellable && busy ? 'pending' : 'next-turn';
   }
 
   // Catch up after the app has installed its toolset and shutdown handlers.
@@ -1320,6 +1350,18 @@ export class SessionHost {
       this.waitingToResume.delete(hosted);
       this.notifyInbox(hosted);
     }
+  }
+
+  // A message shows in the session's activity as it arrives, after the items it keeps for that, where
+  // the activity is on hand; a session of an earlier run whose history is still to be read shows it
+  // once the history is read, after it (ADR-0048).
+  private enqueue(hosted: Hosted, input: Parameters<SessionInboxes['send']>[0]): InboxMessage {
+    const shown = !hosted.state.loadingHistory;
+    const after = shown ? timelineAnchors(hosted.state) : [];
+    const message = this.inboxes.send(after.length === 0 ? input : { ...input, after });
+    if (shown) this.apply(hosted, { type: 'inbox', notices: [activityNoticeOf(message)] });
+    this.notifyInbox(hosted);
+    return message;
   }
 
   private notifyInbox(hosted: Hosted): void {
@@ -1360,6 +1402,7 @@ export class SessionHost {
 
   // Marks notices told, and shows them in the session's activity.
   private told(hosted: Hosted, notices: readonly InboxNotice[], beforeMessage?: string): void {
+    if (notices.length === 0) return;
     this.inboxes.told(
       hosted.id,
       notices.map((notice) => notice.id),
@@ -1367,7 +1410,7 @@ export class SessionHost {
     if (this.sessions.get(hosted.id) === hosted) {
       this.apply(hosted, {
         type: 'inbox',
-        notices: [...notices],
+        notices: notices.map((notice) => ({ ...notice, status: 'told' })),
         ...(beforeMessage === undefined ? {} : { beforeMessage }),
       });
     }
@@ -1377,9 +1420,9 @@ export class SessionHost {
   // of new messages, with what tells each of its delivery.
   private turnContext(
     hosted: Hosted | undefined,
-    input: 'message' | 'wake',
+    input: 'message' | 'wake' | 'steer',
   ): (HostContextDelivery & { context: HostTurnContext }) | undefined {
-    const prepared = prepareContext(hosted?.automation);
+    const prepared = input === 'steer' ? undefined : prepareContext(hosted?.automation);
     const notices = hosted === undefined ? [] : this.untold(hosted);
     if (hosted === undefined || notices.length === 0) return prepared;
     const delivering = (hosted.delivering ??= new Set());
@@ -1389,6 +1432,9 @@ export class SessionHost {
       if (!pending) return false;
       pending = false;
       for (const notice of notices) delivering.delete(notice.id);
+      queueMicrotask(() => {
+        this.wake(hosted);
+      });
       return true;
     };
     const messageId = input === 'message' ? randomUUID() : undefined;
@@ -1418,17 +1464,41 @@ export class SessionHost {
     };
   }
 
-  // Tells an idle session of its new messages in a turn of the app's own (ADR-0036): one running,
-  // with no turn, no request waiting on the user and no first message on its way, whose provider
-  // takes host context alone. One at a time; what is not taken waits for the next fitting moment.
+  // The oldest pending notice sets the deadline. Natural delivery can remove it before the timer fires.
   private wake(hosted: Hosted): void {
+    this.clearInboxTimer(hosted);
     const { session, state } = hosted;
     if (this.closing || hosted.archived || hosted.closedByHost) return;
     if (session?.deliverContext === undefined || session.supportsHostContext !== true) return;
-    if (this.sessions.get(hosted.id) !== hosted || state.closed || state.turnRunning) return;
-    if (hosted.sending === true || hosted.waking === true || openRequests(state).length > 0) return;
+    if (this.sessions.get(hosted.id) !== hosted || state.closed) return;
+    if (
+      hosted.sending ||
+      hosted.waking ||
+      hosted.approvalsSince !== undefined ||
+      openRequests(state).length > 0
+    )
+      return;
     const first = this.untold(hosted)[0];
-    if (first === undefined || hosted.wakeNotice === first.id) return;
+    if (first === undefined) return;
+    if (state.turnRunning) {
+      if (
+        !session.steerContext ||
+        hosted.inboxSteer?.pending ||
+        hosted.inboxSteer?.first === first.id
+      )
+        return;
+      const delay = first.sentAt + INBOX_GRACE_MS - Date.now();
+      if (delay > 0) {
+        hosted.inboxTimer = setTimeout(() => {
+          this.wake(hosted);
+        }, delay);
+        hosted.inboxTimer.unref();
+      } else {
+        void this.steerInbox(hosted, session, first.id);
+      }
+      return;
+    }
+    if (hosted.wakeNotice === first.id) return;
     const prepared = this.turnContext(hosted, 'wake');
     if (prepared?.context.inboxNotices === undefined) {
       prepared?.failed();
@@ -1450,6 +1520,33 @@ export class SessionHost {
         console.error('A session could not be told of its new messages:', error);
       },
     );
+  }
+
+  private clearInboxTimer(hosted: Hosted): void {
+    clearTimeout(hosted.inboxTimer);
+    delete hosted.inboxTimer;
+  }
+
+  private async steerInbox(hosted: Hosted, session: ProviderSession, first: string): Promise<void> {
+    const prepared = this.turnContext(hosted, 'steer');
+    if (!prepared || !session.steerContext) return;
+    const attempt = { first, pending: true };
+    hosted.inboxSteer = attempt;
+    const delivery: HostContextDelivery = {
+      accepted: (notices) => {
+        attempt.pending = false;
+        prepared.accepted(notices);
+      },
+      failed: () => {
+        attempt.pending = false;
+        prepared.failed();
+      },
+    };
+    try {
+      await session.steerContext(prepared.context, delivery);
+    } catch {
+      delivery.failed();
+    }
   }
 
   // The settings the session has: those it reported, or else those it started or resumed with, its
@@ -1601,9 +1698,14 @@ export class SessionHost {
     }
     hosted.stopWaiting = automation.onWaiting((since) => {
       if (hosted.automation !== automation) return;
+      const wasWaiting = hosted.approvalsSince !== undefined;
       if (since === undefined) delete hosted.approvalsSince;
       else hosted.approvalsSince = since;
       this.report(hosted);
+      if (wasWaiting && since === undefined)
+        queueMicrotask(() => {
+          this.wake(hosted);
+        });
     });
   }
 
@@ -1846,6 +1948,12 @@ function noticeOf({ id, from, fromTitle, summary, sentAt, report }: InboxMessage
 
 function entryOf(message: InboxMessage): InboxEntry {
   return { ...noticeOf(message), read: message.readAt !== undefined };
+}
+
+function activityNoticeOf(message: InboxMessage): InboxActivityNotice {
+  const status =
+    message.readAt !== undefined ? 'read' : message.toldAt !== undefined ? 'told' : 'queued';
+  return { ...noticeOf(message), status };
 }
 
 function reportClose(error: unknown): void {

@@ -307,6 +307,28 @@ describe('the rest of a session', () => {
     ]);
   });
 
+  it('separates a native inbox interjection from any user text in replay', () => {
+    const notice = { id: 'n', from: 'child', fromTitle: 'Review', summary: 'Done', sentAt: 1 };
+    const marked =
+      'App inbox notice\n' + JSON.stringify({ source: '3mukon-code:inbox', messages: [notice] });
+    const replay = (displayText: string) =>
+      translate([
+        {
+          sessionUpdate: 'user_message_chunk',
+          _meta: { interjection: true },
+          content: { type: 'text', text: 'Native interjection wrapper', _meta: { displayText } },
+        },
+      ]);
+    expect(replay(marked)).toEqual([{ type: 'inbox', notices: [notice] }]);
+    expect(replay(marked + '\n\nActual user text')).toMatchObject([
+      { type: 'inbox', notices: [notice] },
+      { role: 'user', text: 'Actual user text' },
+    ]);
+    expect(
+      translate([{ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: marked } }]),
+    ).toMatchObject([{ role: 'user', text: marked }]);
+  });
+
   it('reads the model and effort from the configuration options', () => {
     expect(
       currentChoices([

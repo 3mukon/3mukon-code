@@ -9,7 +9,7 @@ import type {
   SessionListChange,
   SessionSettings,
 } from '../shared/sessions';
-import { SessionHost, type SessionsMenuUi } from './host';
+import { INBOX_GRACE_MS, SessionHost, type SessionsMenuUi } from './host';
 import type {
   HostContextDelivery,
   Provider,
@@ -47,6 +47,7 @@ function sessionCalls() {
     answerQuestion: vi.fn<ProviderSession['answerQuestion']>(() => Promise.resolve()),
     setTitle: vi.fn<NonNullable<ProviderSession['setTitle']>>(() => Promise.resolve()),
     deliverContext: vi.fn<NonNullable<ProviderSession['deliverContext']>>(() => Promise.resolve()),
+    steerContext: vi.fn<NonNullable<ProviderSession['steerContext']>>(() => Promise.resolve()),
   };
 }
 
@@ -1197,8 +1198,9 @@ describe('SessionHost coordination', () => {
     const message = coordinator.send(child.id, parent, 'Done', 'All green');
     expect(coordinator.inbox(parent).map((entry) => entry.id)).toEqual([message.id]);
     expect(coordinator.notices(parent)).toBeUndefined();
-    // Nothing shows in the activity as a notice, since the listing showed it.
-    expect(host.snapshot(parent)?.state.timeline.some((item) => item.type === 'inbox')).toBe(false);
+    expect(
+      host.snapshot(parent)?.state.timeline.filter((item) => item.type === 'inbox'),
+    ).toMatchObject([{ notices: [{ id: message.id, status: 'told' }] }]);
   });
 
   it('tells a session that is working with its next tool result, or beside the user’s next message', async () => {
@@ -1222,6 +1224,65 @@ describe('SessionHost coordination', () => {
     expect(claude.sessions[0]?.deliverContext).not.toHaveBeenCalled();
   });
 
+  it('steers one batch at the oldest deadline, updates each entry in place and never steers naturally delivered mail', async () => {
+    const { host, claude, parent, coordinator, emit } = await withParent();
+    const child = await coordinator.start(parent, { prompt: 'Review' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const steer = claude.sessions[0]?.steerContext;
+    if (!steer) throw new Error('Missing session');
+    const send = (summary: string) => coordinator.send(child.id, parent, summary, 'Body');
+    const rows = () =>
+      host
+        .snapshot(parent)
+        ?.state.timeline.flatMap((item) => (item.type === 'inbox' ? item.notices : []));
+    send('Natural');
+    coordinator.notices(parent)?.told();
+    await vi.advanceTimersByTimeAsync(INBOX_GRACE_MS);
+    expect(steer).not.toHaveBeenCalled();
+    const first = send('First');
+    await vi.advanceTimersByTimeAsync(INBOX_GRACE_MS - 1);
+    const second = send('Second');
+    expect(steer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(steer).toHaveBeenCalledOnce();
+    const call = steer.mock.calls[0];
+    if (!call) throw new Error('Missing inbox steer');
+    const [context, receipt] = call;
+    expect(context.inboxNotices?.map((n) => n.id)).toEqual([first.id, second.id]);
+    expect(coordinator.notices(parent)).toBeUndefined();
+    expect(rows()?.map((n) => n.status)).toEqual(['told', 'queued', 'queued']);
+    // A body fetch and an acknowledgement can arrive in either order.
+    coordinator.read(parent, second.id);
+    receipt.accepted();
+    expect(rows()?.map((n) => n.status)).toEqual(['told', 'told', 'read']);
+    emit({ type: 'turn-ended', outcome: 'completed' });
+    await vi.advanceTimersByTimeAsync(INBOX_GRACE_MS);
+    expect(claude.sessions[0]?.deliverContext).not.toHaveBeenCalled();
+    await host.closeAll();
+  });
+
+  it('defers steering while waiting on a question and wakes once after a rejected steer', async () => {
+    const { host, claude, parent, coordinator, emit } = await withParent();
+    const child = await coordinator.start(parent, { prompt: 'Review' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const session = claude.sessions[0];
+    if (!session) throw new Error('Missing session');
+    session.steerContext.mockRejectedValue(new Error('Turn cannot take input'));
+    const sent = coordinator.send(child.id, parent, 'Ready', 'Body');
+    emit({ type: 'question-asked', request: { id: 'q', questions: [], requestedAt: 1 } });
+    await vi.advanceTimersByTimeAsync(INBOX_GRACE_MS);
+    expect(session.steerContext).not.toHaveBeenCalled();
+    emit({ type: 'request-resolved', requestId: 'q', outcome: 'answered' });
+    await vi.advanceTimersByTimeAsync(INBOX_GRACE_MS * 2);
+    expect(session.steerContext).toHaveBeenCalledOnce();
+    expect(coordinator.notices(parent)?.notices.map((n) => n.id)).toEqual([sent.id]);
+    emit({ type: 'turn-ended', outcome: 'completed' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.deliverContext).toHaveBeenCalledOnce();
+    expect(coordinator.notices(parent)).toBeUndefined();
+    await host.closeAll();
+  });
+
   it('shows a child’s failure before the follow-up that carried it, even after later activity', async () => {
     const { host, claude, parent, emit, coordinator } = await withParent();
     await coordinator.start(parent, { prompt: 'Review the changes' });
@@ -1229,7 +1290,11 @@ describe('SessionHost coordination', () => {
     await host.send(parent, 'How is the review going?');
     const delivery = claude.sessions[0]?.send.mock.calls.at(-1)?.[3];
     expect(delivery).toBeDefined();
-    expect(host.snapshot(parent)?.state.timeline.some((item) => item.type === 'inbox')).toBe(false);
+    expect(
+      host.snapshot(parent)?.state.timeline.find((item) => item.type === 'inbox'),
+    ).toMatchObject({
+      notices: [{ status: 'queued' }],
+    });
     emit({ type: 'message', id: 'a1', role: 'agent', text: 'Checking' });
     await host.send(parent, 'Anything else?');
     delivery?.accepted();
@@ -1270,8 +1335,8 @@ describe('SessionHost coordination', () => {
     const lead = claude.sessions[0];
     if (lead === undefined) throw new Error('no session');
     const send = (summary: string) => coordinator.send(child.id, parent, summary, 'Details').next;
-    // The lead's first turn still runs: its agent is told as the turn ends.
-    expect(send('While busy')).toBe('after-turn');
+    // A busy receipt describes the mail while it is still waiting.
+    expect(send('While busy')).toBe('pending');
     emit({ type: 'turn-ended', outcome: 'completed' });
     await tick();
     emit({ type: 'turn-ended', outcome: 'completed' });
@@ -1522,6 +1587,148 @@ describe('SessionHost coordination', () => {
     },
   );
 
+  it('restores inbox-only activity from disk and upgrades replayed notices in place', async () => {
+    const message = {
+      from: 'c',
+      fromTitle: 'Review',
+      to: 'kept',
+      body: 'Details',
+      summary: 'Ready',
+      sentAt: 1,
+    };
+    const inboxes = new SessionInboxes(
+      memoryInboxStorage([
+        { ...message, id: 'seen', toldAt: 2, readAt: 3 },
+        { ...message, id: 'waiting', sentAt: 4 },
+      ]),
+    );
+    const claude = fakeProvider('claude-code');
+    claude.provider.history = () =>
+      Promise.resolve([
+        {
+          type: 'inbox',
+          notices: [{ id: 'seen', from: 'c', fromTitle: 'Review', summary: 'Ready', sentAt: 1 }],
+        },
+      ]);
+    const host = new SessionHost(
+      [claude.provider],
+      memoryRecords([kept()]).records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    await vi.waitFor(() => {
+      expect(
+        host
+          .snapshot('kept')
+          ?.state.timeline.flatMap((row) => (row.type === 'inbox' ? row.notices : [])),
+      ).toMatchObject([
+        { id: 'seen', status: 'read' },
+        { id: 'waiting', status: 'queued' },
+      ]);
+    });
+    await host.closeAll();
+  });
+
+  it('restores a message its history does not give where its notice first stood, after the nearest item it followed that the history has', async () => {
+    const message = {
+      from: 'c',
+      fromTitle: 'Review',
+      to: 'kept',
+      body: 'Details',
+      summary: 'Ready',
+    };
+    const inboxes = new SessionInboxes(
+      memoryInboxStorage([
+        { ...message, id: 'seen', sentAt: 1, toldAt: 2 },
+        // Told with a tool result, and read, after the agent's reply, which the history gives another id.
+        { ...message, id: 'listed', sentAt: 3, toldAt: 4, readAt: 5, after: ['live', 'a1', 'u1'] },
+        // Sent while the session was not on hand.
+        { ...message, id: 'late', sentAt: 6 },
+      ]),
+    );
+    const claude = fakeProvider('claude-code');
+    claude.provider.history = () =>
+      Promise.resolve([
+        { type: 'message', id: 'u1', role: 'user', text: 'Start' },
+        {
+          type: 'inbox',
+          notices: [{ id: 'seen', from: 'c', fromTitle: 'Review', summary: 'Ready', sentAt: 1 }],
+        },
+        { type: 'message', id: 'a1', role: 'agent', text: 'Started' },
+        { type: 'message', id: 'u2', role: 'user', text: 'Next' },
+        { type: 'message', id: 'a2', role: 'agent', text: 'Done' },
+      ]);
+    const host = new SessionHost(
+      [claude.provider],
+      memoryRecords([kept()]).records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    await vi.waitFor(() => {
+      expect(
+        host
+          .snapshot('kept')
+          ?.state.timeline.map((item) =>
+            item.type === 'inbox'
+              ? item.notices.map((notice) => `${notice.id}:${notice.status ?? 'told'}`).join('+')
+              : item.type === 'message'
+                ? item.id
+                : item.type,
+          ),
+      ).toEqual(['u1', 'seen:told', 'a1', 'listed:read', 'u2', 'a2', 'late:queued']);
+    });
+    await host.closeAll();
+  });
+
+  it('keeps the items a message’s notice follows as it arrives, and shows one for a session whose history is still to be read after that history', async () => {
+    const inboxes = new SessionInboxes(memoryInboxStorage());
+    const { host, coordinator, parent, emit } = await withParent(inboxes);
+    emit({ type: 'tool', id: 't1', title: 'Read', status: 'running' });
+    const child = await coordinator.start(parent, { prompt: 'Write the tests' });
+    const sent = coordinator.send(child.id, parent, 'Done', 'All green');
+    expect(inboxes.get(parent, sent.id)?.after?.[0]).toBe('t1');
+    await host.closeAll();
+
+    const claude = fakeProvider('claude-code', false, true);
+    let history: ((events: SessionEvent[]) => void) | undefined;
+    claude.provider.history = () =>
+      new Promise((resolve) => {
+        history = resolve;
+      });
+    const later = new SessionHost(
+      [claude.provider],
+      memoryRecords([kept()]).records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    const sender = await later.start(
+      'claude-code',
+      { cwd: folder('web'), gateway: 'work', model: 'opus', effort: 'high' },
+      { text: 'Lead the work' },
+    );
+    const late = later.coordinator().send(sender, 'kept', 'Ready', 'Details');
+    expect(inboxes.get('kept', late.id)?.after).toBeUndefined();
+    // The message resumes the session, which reads its history first.
+    await vi.waitFor(() => {
+      expect(history).toBeDefined();
+    });
+    history?.([
+      { type: 'message', id: 'u1', role: 'user', text: 'Start' },
+      { type: 'message', id: 'a1', role: 'agent', text: 'Done' },
+    ]);
+    await vi.waitFor(() => {
+      expect(later.snapshot('kept')?.state.timeline).toMatchObject([
+        { type: 'message', id: 'u1' },
+        { type: 'message', id: 'a1' },
+        { type: 'inbox', notices: [{ id: late.id }] },
+      ]);
+    });
+    await later.closeAll();
+  });
+
   it('resumes a closed child when a sibling frees a slot, including when removed', async () => {
     const { host, coordinator, parent, claude } = await withParent();
     const first = await coordinator.start(parent, { prompt: 'First' });
@@ -1533,7 +1740,10 @@ describe('SessionHost coordination', () => {
     expect(claude.resumed).toHaveLength(0);
     await host.remove(siblings[0]?.id ?? '');
     await vi.waitFor(() => {
-      expect(host.snapshot(first.id)?.state.timeline.at(-1)).toMatchObject({ type: 'inbox' });
+      expect(host.snapshot(first.id)?.state.timeline.at(-1)).toMatchObject({
+        type: 'inbox',
+        notices: [{ status: 'told' }],
+      });
     });
     expect(claude.resumed).toHaveLength(1);
     await host.closeAll();

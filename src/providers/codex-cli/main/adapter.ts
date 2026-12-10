@@ -887,6 +887,16 @@ class CodexSession implements ProviderSession {
     await this.startTurn([{ text: '', images: [], context, delivery }]);
   }
 
+  async steerContext(context: HostTurnContext, delivery: HostContextDelivery): Promise<void> {
+    if (
+      this.closed ||
+      this.switching !== null ||
+      !(await this.steered({ text: '', images: [], context, delivery }))
+    ) {
+      delivery.failed();
+    }
+  }
+
   // Codex keeps the title as the thread's name, which it then reports.
   async setTitle(title: string): Promise<void> {
     if (this.switching !== null) await this.switching;

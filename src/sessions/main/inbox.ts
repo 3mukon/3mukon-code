@@ -5,12 +5,16 @@ import { MESSAGE_LIMITS, type InboxNotice } from '../shared/inbox';
 
 // A message one session sent another (ADR-0036), as the receiving session's inbox keeps it: its
 // sender, as the app's id and the title the sender had, its summary and body, when it was sent, and
-// once they happen, when the receiving agent was told of it and when it read the body.
+// once they happen, when the receiving agent was told of it and when it read the body. A message that
+// arrived while the session's activity was on hand keeps the items its notice followed there
+// (timelineAnchors), to stand there again in the reopened session where the history does not give it
+// (ADR-0048).
 export interface InboxMessage extends InboxNotice {
   to: string;
   body: string;
   toldAt?: number;
   readAt?: number;
+  after?: string[];
 }
 
 const storedMessage = z.object({
@@ -24,6 +28,7 @@ const storedMessage = z.object({
   toldAt: z.number().optional(),
   readAt: z.number().optional(),
   report: z.enum(['failed', 'interrupted', 'stopped']).optional(),
+  after: z.array(z.string()).optional(),
 });
 
 export interface InboxStorage {
@@ -48,13 +53,14 @@ export function inboxStorage(folder: string): InboxStorage {
       return entries.flatMap((entry): InboxMessage[] => {
         const parsed = storedMessage.safeParse(entry);
         if (!parsed.success) return [];
-        const { toldAt, readAt, report, ...message } = parsed.data;
+        const { toldAt, readAt, report, after, ...message } = parsed.data;
         return [
           {
             ...message,
             ...(toldAt === undefined ? {} : { toldAt }),
             ...(readAt === undefined ? {} : { readAt }),
             ...(report === undefined ? {} : { report }),
+            ...(after === undefined ? {} : { after }),
           },
         ];
       });

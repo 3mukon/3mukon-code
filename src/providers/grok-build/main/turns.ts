@@ -11,6 +11,17 @@ import type { SessionEvent } from '../../../sessions/shared/events';
 // `interject-fallback-` prompt), which no prompt request frames. After one without text, Grok's agent
 // sends its client nothing more, though its turn goes on.
 export const INTERJECT = '_x.ai/interject';
+// Grok broadcasts the interjection it took separately from its queue acknowledgement.
+export const INTERJECTION = '_x.ai/session/interjection';
+export const interjectionEcho = z.object({
+  sessionId: z.string(),
+  interjectionId: z.string(),
+  text: z.string(),
+});
+export type InterjectionEcho = z.infer<typeof interjectionEcho>;
+
+// Grok forwards an interjection's text to the model and remembers it as the native displayText.
+export const INBOX_PREFIX = 'App inbox notice\n';
 
 export interface InterjectParams {
   sessionId: string;

@@ -594,9 +594,7 @@ class AntigravitySession implements ProviderSession {
       : undefined;
   }
   private readonly deliveries = new Set<HostContextDelivery>();
-  // The messages of the prompt that opened the running turn, with the presentation notices it carried,
-  // which Antigravity's first output for the turn accepts, so that the notices they gave show before
-  // what the agent makes of them; a prompt that steers a running turn is accepted as it is answered.
+  // The opening prompt or latest inbox steer. Its output confirms delivery once earlier prompts have yielded.
   private opening: { messages: Message[]; notices: PresentationNotices } | null = null;
   private access?: ToolsetAccess;
   private agent!: Agent;
@@ -707,7 +705,7 @@ class AntigravitySession implements ProviderSession {
   // turn ends, or, for a prompt that a later one steered, once that one takes over; the turn's progress
   // comes before as session updates. A connection that closes first is the session's end, which closed
   // reports.
-  private prompt(messages: Message[]): void {
+  private prompt(messages: Message[], confirmSteerOnOutput = false): void {
     const notices = selectPresentationNotices(
       messages.flatMap((message) => message.context?.presentationNotices ?? []),
     );
@@ -725,7 +723,7 @@ class AntigravitySession implements ProviderSession {
       ...messages.flatMap((message) => message.images).map(imageBlock),
     ];
     const { connection } = this.agent;
-    if (this.prompts === 0) this.opening = { messages, notices };
+    this.opening = this.prompts === 0 || confirmSteerOnOutput ? { messages, notices } : null;
     this.prompts += 1;
     connection.agent.request('session/prompt', { sessionId: this.sessionId, prompt }).then(
       (response) => {
@@ -867,6 +865,15 @@ class AntigravitySession implements ProviderSession {
     this.prompt([{ text: '', images: [], context, delivery }]);
   }
 
+  steerContext(context: HostTurnContext, delivery: HostContextDelivery): void {
+    if (this.closed || this.closing || this.switching !== null || !this.turnRunning) {
+      delivery.failed();
+      return;
+    }
+    this.deliveries.add(delivery);
+    this.prompt([{ text: '', images: [], context, delivery }], true);
+  }
+
   async close(): Promise<void> {
     this.closing = true;
     this.access?.close();
@@ -1001,9 +1008,10 @@ class AntigravitySession implements ProviderSession {
         if (update.sessionUpdate === 'config_option_update') {
           this.configOptions = update.configOptions;
         }
-        if (this.opening !== null && OUTPUT.has(update.sessionUpdate)) {
+        if (this.opening !== null && this.prompts === 1 && OUTPUT.has(update.sessionUpdate)) {
           const { messages, notices } = this.opening;
           this.opening = null;
+          this.translator.endMessage();
           this.accept(messages, notices);
         }
         for (const event of this.translator.update(update)) this.onEvent(event);

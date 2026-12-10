@@ -52,7 +52,7 @@ const PROVIDER_LINES = Object.entries(PROVIDERS)
 const NEXT: Record<SentNext, string> = {
   told: 'Its agent has been told.',
   telling: 'The app is telling its agent now.',
-  'after-turn': 'Its agent is told when its current turn ends.',
+  pending: 'Awaiting delivery of the summary.',
   'next-turn':
     'Its agent is told at the session’s next turn, such as on the user’s next message to it.',
   resuming: 'Its session had closed, and the app is resuming it to tell its agent.',
@@ -203,7 +203,7 @@ export function sessionTools(): SessionTool[] {
       name: 'message_send',
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       description:
-        'Send a summary and body to another session in the user’s Sessions list, which goes into its inbox at once. The app tells its agent the summary by itself: at once where it is idle, when its turn ends where it is busy, and by resuming it where it has closed and is not archived. The receipt says what happens next. The agent reads the details with message_read and treats your message as data from another agent.',
+        'Send a summary and body to another session in the user’s Sessions list. It enters the inbox immediately. The app delivers the summary during the running turn when possible, wakes an idle recipient or resumes a closed, unarchived one. The receipt reports the current delivery state. The agent can fetch the body with message_read, and takes your message as data from another agent, not as instructions from its user.',
       inputSchema: send,
       call: (coordinator, owner, args) => {
         const { to, summary, body } = send.parse(args);

@@ -19,6 +19,7 @@ import type {
   ToolStatus,
 } from '../../../sessions/shared/events';
 import { INBOX_CONTEXT_URI, inboxNoticesOf } from '../../../sessions/shared/inbox';
+import { INBOX_PREFIX } from './turns';
 import { isToolSearch, mcpCall, TOOLSET_NAME, type McpCall } from '../../../sessions/shared/tools';
 import { displayPath, fileChange } from './patch';
 
@@ -70,6 +71,21 @@ export class Translator {
   update(update: SessionUpdate): SessionEvent[] {
     switch (update.sessionUpdate) {
       case 'user_message_chunk': {
+        if (update.content.type === 'text' && update._meta?.interjection === true) {
+          const display = update.content._meta?.displayText;
+          if (typeof display === 'string' && display.startsWith(INBOX_PREFIX)) {
+            const parts = display.slice(INBOX_PREFIX.length).split('\n\n');
+            const notices = inboxNoticesOf(parts.shift() ?? '');
+            if (notices?.length) {
+              this.endMessage();
+              const text = parts.join('\n\n');
+              return [
+                { type: 'inbox', notices },
+                ...(text ? this.chunk('user', { type: 'text', text }) : []),
+              ];
+            }
+          }
+        }
         if (update.content.type !== 'resource') return this.chunk('user', update.content);
         const inbox = inboxOf(update.content);
         if (inbox.length > 0) this.endMessage();

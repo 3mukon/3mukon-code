@@ -1,7 +1,12 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initI18n, switchLanguage } from '../../i18n/renderer/i18n';
-import { initialSessionState, type SessionState, type TimelineItem } from '../shared/session-state';
+import {
+  applyEvent,
+  initialSessionState,
+  type SessionState,
+  type TimelineItem,
+} from '../shared/session-state';
 import * as diffs from './diff-view';
 import { Timeline } from './timeline';
 
@@ -236,18 +241,103 @@ describe('Timeline', () => {
         {
           type: 'inbox',
           notices: [
-            { id: 'n1', from: 'c', fromTitle: 'Write the tests', summary: 'Tests pass', sentAt: 1 },
+            {
+              id: 'n1',
+              from: 'c',
+              fromTitle: 'Write the tests',
+              summary: 'Tests pass',
+              sentAt: 1,
+              status: 'queued',
+            },
             { id: 'n2', from: 'd', fromTitle: 'Review', summary: 'Two findings', sentAt: 2 },
+            {
+              id: 'n3',
+              from: 'd',
+              fromTitle: 'Review',
+              summary: 'Details inside',
+              sentAt: 3,
+              status: 'read',
+            },
           ],
         },
       ],
     };
     render(<Timeline state={state} agent="Claude Code" />);
     const notices = screen.getByRole('list', { name: 'New messages from other sessions' });
-    expect(notices.textContent).toBe(
-      'Message from Write the tests: Tests passMessage from Review: Two findings',
-    );
+    // How far each has come is said only to VoiceOver, and to the pointer over its icon.
+    expect(
+      within(notices)
+        .getAllByRole('listitem')
+        .map((row) => row.textContent),
+    ).toEqual([
+      'Message from Write the tests: Tests pass Waiting to reach the agent',
+      'Message from Review: Two findings Delivered to the agent',
+      'Message from Review: Details inside Read by the agent',
+    ]);
+    expect(
+      Array.from(notices.querySelectorAll('.sr-only'), (words) => words.textContent.trim()),
+    ).toEqual(['Waiting to reach the agent', 'Delivered to the agent', 'Read by the agent']);
+    // Its icon shows it: in the colour of what waits, then at rest, and opened once read.
+    const icons = Array.from(notices.querySelectorAll('li > span[title]'), (sign) => ({
+      title: sign.getAttribute('title'),
+      icon: sign.querySelector('svg')?.getAttribute('class') ?? '',
+    }));
+    expect(icons.map(({ title }) => title)).toEqual([
+      'Waiting to reach the agent',
+      'Delivered to the agent',
+      'Read by the agent',
+    ]);
+    expect(icons[0]?.icon).toMatch(/lucide-inbox .*text-wait/);
+    expect(icons[1]?.icon).toContain('lucide-inbox');
+    expect(icons[1]?.icon).not.toContain('text-wait');
+    expect(icons[2]?.icon).toContain('lucide-mail-open');
   });
+
+  it.each([false, true])(
+    'continues below the same inbox row, including after an idle wake (%s)',
+    (wake) => {
+      const notice = {
+        id: 'n1',
+        from: 'review',
+        fromTitle: 'Reviewer',
+        summary: 'Ready',
+        sentAt: 1,
+      };
+      let state = applyEvent(initialSessionState(), { type: 'turn-started' });
+      state = applyEvent(state, {
+        type: 'message',
+        role: 'agent',
+        id: 'before',
+        text: 'First reply',
+      });
+      state = applyEvent(state, { type: 'inbox', notices: [{ ...notice, status: 'queued' }] });
+      const { rerender } = render(<Timeline state={state} agent="Agent" />);
+      const item = screen.getByRole('listitem');
+      expect(item.textContent).toContain('Waiting to reach the agent');
+      if (wake) {
+        state = applyEvent(state, { type: 'turn-ended', outcome: 'completed' });
+        rerender(<Timeline state={state} agent="Agent" />);
+        expect(screen.queryByText('Working')).toBeNull();
+        state = applyEvent(state, { type: 'turn-started' });
+      }
+      state = applyEvent(state, { type: 'inbox', notices: [{ ...notice, status: 'told' }] });
+      state = applyEvent(state, {
+        type: 'message',
+        role: 'agent',
+        id: 'after',
+        text: 'Continued reply',
+      });
+      rerender(<Timeline state={state} agent="Agent" />);
+      expect(screen.getByRole('listitem')).toBe(item);
+      expect(item.textContent).toContain('Delivered to the agent');
+      expect(
+        item.compareDocumentPosition(screen.getByText('Continued reply')) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(screen.getAllByText('Working')).toHaveLength(1);
+      expect(screen.queryByRole('separator')).toBeNull();
+    },
+  );
 
   it('shows the app’s report on a child as the app’s, naming the child it reports on', () => {
     const state: SessionState = {
@@ -268,15 +358,32 @@ describe('Timeline', () => {
         },
       ],
     };
-    render(<Timeline state={state} agent="Claude Code" />);
+    const { rerender } = render(<Timeline state={state} agent="Claude Code" />);
     const notices = screen.getByRole('list', { name: 'New messages from other sessions' });
     expect(notices.textContent).toBe(
-      'The app’s report on Review: A turn of your child session “Review” ended in an error.',
+      'The app’s report on Review: A turn of your child session “Review” ended in an error. Delivered to the agent',
     );
-    // An icon of what it reports, in the colour of a failed call.
-    const icon = notices.querySelector('svg')?.getAttribute('class') ?? '';
-    expect(icon).toContain('lucide-circle-alert');
-    expect(icon).toContain('text-del');
+    // An icon of what it reports, in the colour of a failed call, which shows in the colour of what
+    // waits until the agent has been told of it.
+    const icon = () =>
+      screen
+        .getByRole('list', { name: 'New messages from other sessions' })
+        .querySelector('svg')
+        ?.getAttribute('class') ?? '';
+    expect(icon()).toContain('lucide-circle-alert');
+    expect(icon()).toContain('text-del');
+    const [row] = state.timeline;
+    if (row?.type !== 'inbox') throw new Error('Missing inbox row');
+    const waiting = row.notices.map((notice) => ({ ...notice, status: 'queued' as const }));
+    rerender(
+      <Timeline
+        state={{ ...state, timeline: [{ type: 'inbox', notices: waiting }] }}
+        agent="Claude Code"
+      />,
+    );
+    expect(icon()).toContain('lucide-circle-alert');
+    expect(icon()).toContain('text-wait');
+    expect(icon()).not.toContain('text-del');
   });
 
   it('names a child’s first message as its parent’s, and the user’s later ones as theirs', () => {

@@ -512,6 +512,43 @@ describe('a session', () => {
     expect(delivery.failed).not.toHaveBeenCalled();
   });
 
+  it('steers with an inbox resource, confirms the corresponding prompt and keeps one running turn', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    await session.send('Continue the task');
+    await fake().prompted();
+    await fake().update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Before the notice' },
+    });
+    await until((seen) => seen.some((e) => e.type === 'message-delta' && e.role === 'agent'));
+    const notice = { id: 'n1', from: 'child', fromTitle: 'Tests', summary: 'Ready', sentAt: 1 };
+    const delivery = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.({ presentationNotices: [], inboxNotices: [notice] }, delivery);
+    await fake().prompted(2);
+    expect(fake().paramsOf('session/prompt')[1]?.prompt).toMatchObject([
+      { type: 'resource', resource: { uri: 'app://3mukon-code/inbox' } },
+    ]);
+    expect(events.filter((e) => e.type === 'message' && e.role === 'user')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'turn-started')).toHaveLength(1);
+    expect(delivery.accepted).not.toHaveBeenCalled();
+    await fake().update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Continuing' },
+    });
+    await until(() => delivery.accepted.mock.calls.length === 1);
+    const agentRows = events.flatMap((e) =>
+      e.type === 'message-delta' && e.role === 'agent' ? [e.id] : [],
+    );
+    expect(new Set(agentRows).size).toBe(2);
+    expect(events.some((event) => event.type === 'turn-ended')).toBe(false);
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+    expect(delivery.accepted).toHaveBeenCalledOnce();
+    expect(events.filter((e) => e.type === 'turn-ended')).toHaveLength(1);
+  });
+
   it('interrupts with session/cancel, and what is still open ends as cancelled', async () => {
     const { session, events, until } = await open((onEvent) =>
       provider.start({ cwd: '/work' }, onEvent),

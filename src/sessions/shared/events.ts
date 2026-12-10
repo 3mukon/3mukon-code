@@ -1,4 +1,4 @@
-import type { InboxNotice } from './inbox';
+import type { InboxActivityNotice } from './inbox';
 import type { McpCall } from './tools';
 
 // The provider-neutral session model: the events a provider adapter reports, and the requests and
@@ -225,10 +225,17 @@ export type SessionEvent =
   // The host has resumed a session that was not running, which runs again. A host event, which no
   // provider sends.
   | { type: 'resumed' }
-  // Messages from other sessions that the agent was told of, by their summaries (ADR-0036): a host
-  // event as the notices are given, and a provider's as its history gives them back. A live send
-  // names the user's message that carried them, which can already be on screen when acknowledged.
-  | { type: 'inbox'; notices: InboxNotice[]; beforeMessage?: string }
+  // Messages from other sessions, by their summaries (ADR-0036), as they arrive and as the agent is
+  // told of them and reads them (ADR-0048): a host event, and a provider's as its history gives them
+  // back. A notice not yet on screen goes after the items `after` names for it, by their ids, the
+  // nearest first, after the first of them the timeline has; else before the user's message that
+  // `beforeMessage` names, which a live send names as it carried them; else at the end.
+  | {
+      type: 'inbox';
+      notices: InboxActivityNotice[];
+      beforeMessage?: string;
+      after?: Record<string, string[]>;
+    }
   // The provider compacted the conversation, summarizing what came before to free its context window:
   // on its own as the window filled (auto), at a command (manual), or where it does not say.
   | { type: 'compaction'; id: string; trigger?: 'auto' | 'manual' }

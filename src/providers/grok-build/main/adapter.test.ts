@@ -1056,6 +1056,52 @@ describe('turns', () => {
     expect(delivery.accepted).toHaveBeenCalledOnce();
   });
 
+  it('sends the inbox in native interjection text and requires the echo of this exact input', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    await session.send('Continue the task');
+    await fake().prompted();
+    const notice = { id: 'n1', from: 'child', fromTitle: 'Review', summary: 'Ready', sentAt: 1 };
+    const context = { presentationNotices: [], inboxNotices: [notice] };
+    const delivery = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.(context, delivery);
+    const sent = fake().paramsOf('_x.ai/interject')[0];
+    if (sent === undefined) throw new Error('Missing interjection');
+    expect(sent.text).toContain('"messages":[{"id":"n1"');
+    expect(delivery.accepted).not.toHaveBeenCalled();
+    await fake().notify('_x.ai/session/interjection', { ...sent, interjectionId: 'unrelated' });
+    await fake().notify('_x.ai/session/interjection', { ...sent, sessionId: 'elsewhere' });
+    await fake().notify('_x.ai/session/interjection', { ...sent, text: 'different input' });
+    await fake().update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Working' },
+    });
+    await until((seen) => seen.some((e) => e.type === 'message-delta' && e.role === 'agent'));
+    expect(delivery.accepted).not.toHaveBeenCalled();
+    await fake().notify('_x.ai/session/interjection', sent);
+    await until(() => delivery.accepted.mock.calls.length === 1);
+    await fake().update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'After the notice' },
+    });
+    await until(
+      (seen) => seen.filter((e) => e.type === 'message-delta' && e.role === 'agent').length === 2,
+    );
+    const agentRows = events.flatMap((e) =>
+      e.type === 'message-delta' && e.role === 'agent' ? [e.id] : [],
+    );
+    expect(new Set(agentRows).size).toBe(2);
+    expect(events.filter((e) => e.type === 'turn-started')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'message' && e.role === 'user')).toHaveLength(1);
+    // The provider can instead finish the turn without ever confirming a queued interjection.
+    const unconfirmed = { accepted: vi.fn(), failed: vi.fn() };
+    await session.steerContext?.(context, unconfirmed);
+    fake().endPrompt('end_turn');
+    await until(() => unconfirmed.failed.mock.calls.length === 1);
+    expect(unconfirmed.accepted).not.toHaveBeenCalled();
+  });
+
   it('adds a message during a turn through Grok’s interjection, with its images, and holds one it refuses', async () => {
     const { session, events, until } = await open((onEvent) =>
       provider.start({ cwd: '/work' }, onEvent),

@@ -401,6 +401,9 @@
       }
     },
     "inbox": {
+      "queued": "Waiting to reach the agent",
+      "told": "Delivered to the agent",
+      "read": "Read by the agent",
       "notices": "New messages from other sessions",
       "from": "Message from",
       "report": "The app’s report on"
