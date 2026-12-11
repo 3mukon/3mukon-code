@@ -70,6 +70,22 @@ describe('AccountsPanel', () => {
     expect(given.setShown).toHaveBeenLastCalledWith(false);
   });
 
+  it('shows a counted allowance without inventing a percentage', () => {
+    const account: ProviderAccount = {
+      provider: 'antigravity',
+      signIn: { state: 'signed-in', method: 'subscription' },
+      usage: {
+        windows: [{ model: 'Gemini', span: 'week', used: null, remaining: 0, resetsAt: null }],
+        readAt: now,
+      },
+      resettable: false,
+      reading: false,
+    };
+    render(<AccountsPanel bridge={bridge()} accounts={[account]} onSignIn={vi.fn()} />);
+    expect(screen.getByText('0 remaining')).toBeTruthy();
+    expect(screen.queryByRole('meter')).toBeNull();
+  });
+
   it('offers Sign In for a provider not signed in, and Codex’s reset, saying what it did', async () => {
     const given = bridge();
     const onSignIn = vi.fn();

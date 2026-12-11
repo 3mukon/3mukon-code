@@ -90,7 +90,7 @@ export async function readGateway(dir: string, name: string): Promise<GatewaySet
   };
 }
 
-// Codex 0.171.0's built-in model providers, which a configuration may name but never define anew.
+// Codex's built-in model providers, checked against the pinned release's built_in_model_providers.
 const BUILT_IN_PROVIDERS: ReadonlySet<string> = new Set([
   'openai',
   'amazon-bedrock',

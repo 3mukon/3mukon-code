@@ -677,6 +677,7 @@
       "model": "{{window}} · {{model}}"
     },
     "used": "{{share}} used",
+    "remaining": "{{count}} remaining",
     "unreported": "Use not reported",
     "resets": "Resets {{time}}",
     "readAt": "Read {{when}}",
@@ -684,8 +685,7 @@
     "problem": {
       "refused": "Couldn’t fetch the usage for this sign-in. Signing in again may help.",
       "unreachable": "Couldn’t ask {{provider}} for its usage.",
-      "unreadable": "{{provider}} answered in a form this version can’t read.",
-      "unoffered": "{{provider}} gives no program its usage limits."
+      "unreadable": "{{provider}} answered in a form this version can’t read."
     },
     "resetsLeft_one": "{{count}} reset left",
     "resetsLeft_other": "{{count}} resets left",

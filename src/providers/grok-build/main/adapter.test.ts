@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   agent,
   RequestError,
@@ -1783,6 +1786,37 @@ describe('the session’s end', () => {
 });
 
 describe('Grok Build’s account through the adapter', () => {
+  it('runs the selected unified binary for the signed-in plan', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'grok-plan-test-'));
+    const path = join(folder, 'grok');
+    writeFileSync(
+      path,
+      `#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 1
+echo '{"status":"ok","period":"weekly","usedPercent":26.11,"resetsAt":null}'
+`,
+      { mode: 0o700 },
+    );
+    const grok = createGrokBuildProvider({
+      startGrok(cwd, args) {
+        const fake = new FakeGrok(cwd, args);
+        return Promise.resolve({
+          ...fake.process,
+          binary: { path, version: '2.0.15', source: 'user' },
+        });
+      },
+    });
+    try {
+      expect(await grok.readAccount(true)).toEqual({
+        signIn: { state: 'signed-in', method: 'subscription' },
+        usage: { windows: [{ span: 'week', used: 26.11, resetsAt: null }] },
+      });
+    } finally {
+      await grok.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it('asks a running session’s process, or else a short-lived one, and passes on a prompt refused for want of a sign-in', async () => {
     // A provider of its own, which no other test's sessions run on.
     const grok = createGrokBuildProvider({

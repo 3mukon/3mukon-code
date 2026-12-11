@@ -307,6 +307,10 @@ describe('usageStorage', () => {
         resets: 1,
         readAt: 7,
       },
+      antigravity: {
+        windows: [{ span: 'week', model: 'Gemini', used: null, remaining: 7, resetsAt: null }],
+        readAt: 7,
+      },
     };
     storage.save(usage);
     expect(usageStorage(folder).load()).toEqual(usage);

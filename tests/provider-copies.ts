@@ -13,7 +13,7 @@ import type { ProviderId } from '../src/sessions/shared/events';
 const fromRoot = createRequire(join(process.cwd(), 'package.json'));
 
 // The version each adapter's pin names, read as a file, since Playwright's loader takes no JSON module.
-function pinnedVersion(provider: ProviderId): string {
+export function pinnedVersion(provider: ProviderId): string {
   const pin = join(process.cwd(), 'src', 'providers', provider, 'main', 'pin.json');
   return (JSON.parse(readFileSync(pin, 'utf8')) as { version: string }).version;
 }

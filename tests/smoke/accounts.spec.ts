@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { integrity, serve, tarball } from '../../src/installs/main/builds-fake';
+import { pinnedVersion } from '../provider-copies';
 import { dataFolder, launch, launchWith, providerProcesses, stillRunning } from './app';
 
 test('the Accounts panel opens from the gauge and says which providers are not signed in, as session pages do, and quitting ends the providers’ processes', async () => {
@@ -30,7 +31,9 @@ test('the Accounts panel opens from the gauge and says which providers are not s
       await expect(antigravity.getByRole('button', { name: 'Sign In' })).toBeVisible();
       // Each runs the CLI the app found where it looks for them, here the test's copies of the pinned
       // packages' binaries (ADR-0039).
-      await expect(rows.filter({ hasText: 'Claude Code' })).toContainText('Runs your CLI, 2.1.330');
+      await expect(rows.filter({ hasText: 'Claude Code' })).toContainText(
+        `Runs your CLI, ${pinnedVersion('claude-code')}`,
+      );
       // Opening the panel again focuses the one there.
       await window.getByRole('button', { name: 'Accounts' }).click();
       await expect(main.getByRole('region', { name: 'Accounts' })).toHaveCount(1);

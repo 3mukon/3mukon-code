@@ -194,9 +194,11 @@ function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
         </span>
       )}
       <span className={ROW_TEXT}>
-        {used === null
-          ? t('accounts.unreported')
-          : t('accounts.used', { share: share(used, i18n.language) })}
+        {used !== null
+          ? t('accounts.used', { share: share(used, i18n.language) })
+          : window.remaining !== undefined
+            ? t('accounts.remaining', { count: window.remaining })
+            : t('accounts.unreported')}
         {resetsAt !== null && (
           <span className="text-faint">
             {' · '}

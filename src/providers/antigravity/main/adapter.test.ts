@@ -318,6 +318,8 @@ class FakeAgy {
 }
 
 const provider = createAntigravityProvider({
+  readUsage: () =>
+    Promise.resolve([{ model: 'Gemini Models', span: 'five-hour', used: 25, resetsAt: null }]),
   startAgy: (cwd, args) => {
     const fake = new FakeAgy(cwd, args);
     fakes.push(fake);
@@ -818,10 +820,10 @@ describe('the account', () => {
     expect(await provider.readAccount(true)).toEqual({ signIn: { state: 'signed-out' } });
   });
 
-  it('holds a subscription where Antigravity reports a tier, whose usage limits it offers no program', async () => {
+  it('reads a subscription’s model quotas only when requested', async () => {
     expect(await provider.readAccount(true)).toEqual({
       signIn: { state: 'signed-in', method: 'subscription' },
-      usageProblem: 'unoffered',
+      usage: { windows: [{ model: 'Gemini Models', span: 'five-hour', used: 25, resetsAt: null }] },
     });
     expect(fake().paramsOf('authenticate')).toEqual([{ methodId: 'terminal-login' }]);
     expect(await provider.readAccount(false)).toEqual({

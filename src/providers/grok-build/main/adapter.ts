@@ -49,7 +49,8 @@ import type {
 } from '../../../sessions/shared/events';
 import { orderedEfforts } from '../../../sessions/shared/efforts';
 import type { AccountNews, AccountSource } from '../../../accounts/main/source';
-import type { ProviderInstall } from '../../../installs/main/install';
+import type { Binary, ProviderInstall } from '../../../installs/main/install';
+import { compareVersions } from '../../../installs/shared/version';
 import { isSignInError, readGrokAccount } from './account';
 import { spawnGrok, type GrokProcess, type StartGrok } from './process';
 import {
@@ -193,9 +194,7 @@ export function createGrokBuildProvider(
   // the app has to run its own copy and has none of the pinned version (ADR-0039).
   const sessionConnect = async (): Promise<Connect> => {
     const startGrok =
-      'startGrok' in options
-        ? options.startGrok
-        : fromBinary((await options.install.prepare()).path);
+      'startGrok' in options ? options.startGrok : fromBinary(await options.install.prepare());
     return (cwd, sandbox, handlers, hostTools) =>
       connectGrok(startGrok, cwd, sandbox, handlers, clientVersion, hostTools);
   };
@@ -203,7 +202,7 @@ export function createGrokBuildProvider(
   const probeStart: StartGrok =
     'startGrok' in options
       ? options.startGrok
-      : async (cwd, args) => spawnGrok((await options.install.current()).path, cwd, args);
+      : async (cwd, args) => spawnGrok(await options.install.current(), cwd, args);
   // The probes' processes, each kept from the moment it starts, before Grok answers it, so that closing
   // ends one still starting.
   const probes = new Probes();
@@ -295,13 +294,22 @@ export function createGrokBuildProvider(
     },
     // Through a running session's process, or else a short-lived one in a throwaway folder.
     async readAccount(withUsage) {
+      const read = (agent: Agent) => {
+        const binary = agent.process.binary;
+        const planUsage =
+          binary !== undefined && compareVersions(binary.version, '2.0.0') >= 0
+            ? () =>
+                inProbeFolder('grok-usage-', (cwd) =>
+                  probes.readJson(binary.path, ['usage', '--json'], cwd),
+                )
+            : undefined;
+        return readGrokAccount(agent.connection, withUsage, planUsage);
+      };
       for (const session of link.sessions) {
-        const connection = session.accountConnection();
-        if (connection !== null) return readGrokAccount(connection, withUsage);
+        const agent = session.accountAgent();
+        if (agent !== null) return read(agent);
       }
-      return inProbeFolder('grok-account-', (cwd) =>
-        withGrok(probeConnect, cwd, ({ connection }) => readGrokAccount(connection, withUsage)),
-      );
+      return inProbeFolder('grok-account-', (cwd) => withGrok(probeConnect, cwd, read));
     },
     async signInCommand() {
       if (!('install' in options)) throw new Error('This Grok Build has no binary of its own.');
@@ -319,7 +327,7 @@ export function createGrokBuildProvider(
   };
 }
 
-function fromBinary(binary: string): StartGrok {
+function fromBinary(binary: Binary): StartGrok {
   return (cwd, args) => Promise.resolve(spawnGrok(binary, cwd, args));
 }
 
@@ -828,8 +836,8 @@ class GrokSession implements ProviderSession {
 
   // The session's process, for the account's calls, while it runs; null while it is being replaced
   // and once the session has ended.
-  accountConnection(): ClientConnection | null {
-    return this.closed || this.generation === 0 ? null : this.agent.connection;
+  accountAgent(): Agent | null {
+    return this.closed || this.generation === 0 ? null : this.agent;
   }
 
   async send(

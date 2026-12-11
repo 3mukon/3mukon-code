@@ -2,14 +2,14 @@
 id: ADR-0017
 type: adr
 title: Read each provider's sign-in and usage limits through its adapter, from the calls each provider offers, and ask rarely
-status: accepted
+status: superseded
 visibility: public
 date: 2026-11-04
 summary: Each adapter reads its provider's sign-in and a subscription's usage limits, through a running session's process where one is open and otherwise a short-lived one, from Claude Code's sign-in status and experimental usage call, Codex's app-server account calls and Grok Build's undocumented `x.ai/auth/info` and `x.ai/billing`, with the limits that turns report on their own; the app asks once after the window opens, then only when the Accounts panel shows data over five minutes old, every five minutes while it shows, after a reset or a sign-in, and keeps the limits it read in its data; calling the providers' web endpoints, parsing their commands' text and polling were rejected
 scope: ["src/accounts/**", "src/providers/**", "src/app/**"]
 tags: []
 supersedes: []
-superseded_by:
+superseded_by: ADR-0049
 ---
 
 ## Context

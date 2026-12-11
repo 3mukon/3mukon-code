@@ -1,5 +1,5 @@
 import type { ClientConnection } from '@agentclientprotocol/sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AUTH_INFO,
   BILLING,
@@ -27,6 +27,42 @@ const billing = (creditUsagePercent?: number) => ({
 });
 
 describe('Grok Build’s account', () => {
+  it('reads unified plan windows without a legacy billing call, only for subscriptions', async () => {
+    const info = vi.fn(() => Promise.resolve({ methodId: 'cached_token' }));
+    const conn = { agent: { request: info } } as unknown as ClientConnection;
+    const resetsAt = '2026-12-06T14:10:02Z';
+    const plan = vi.fn(() =>
+      Promise.resolve({ status: 'ok', period: 'weekly', usedPercent: 26.11, resetsAt }),
+    );
+    expect(await readGrokAccount(conn, true, plan)).toMatchObject({
+      usage: { windows: [{ span: 'week', used: 26.11, resetsAt: Date.parse(resetsAt) }] },
+    });
+    expect(info.mock.calls).toEqual([[AUTH_INFO, {}]]);
+    expect(
+      await readGrokAccount(conn, true, () =>
+        Promise.resolve({ status: 'ok', period: 'weekly', usedPercent: 100.4, resetsAt }),
+      ),
+    ).toMatchObject({
+      usage: { windows: [{ span: 'week', used: 100, resetsAt: Date.parse(resetsAt) }] },
+    });
+    expect(
+      await readGrokAccount(conn, true, () =>
+        Promise.resolve({ status: 'ok', usedPercent: null, resetsAt }),
+      ),
+    ).toMatchObject({
+      usage: { windows: [{ span: null, used: null, resetsAt: Date.parse(resetsAt) }] },
+    });
+    expect(
+      await readGrokAccount(conn, true, () => Promise.resolve({ status: 'error', usedPercent: 0 })),
+    ).toMatchObject({
+      usageProblem: 'unreadable',
+    });
+    await readGrokAccount(conn, false, plan);
+    info.mockResolvedValue({ methodId: 'another' });
+    await readGrokAccount(conn, true, plan);
+    expect(plan).toHaveBeenCalledTimes(1);
+  });
+
   it('tells how Grok is signed in from the method it names, never reading more', () => {
     expect(grokSignIn({ methodId: 'cached_token', email: 'someone@example.com' })).toEqual({
       state: 'signed-in',
@@ -48,6 +84,25 @@ describe('Grok Build’s account', () => {
       }),
     ).toEqual([{ span: 'month', used: 10, resetsAt: null }]);
     expect(grokWindows({ config: {} })).toBeUndefined();
+    const amounts = { used: { val: 20 }, monthlyLimit: { val: 100 } };
+    for (const val of ['2000', -1, 12.5]) {
+      expect(
+        grokWindows({
+          config: { ...billing().config, used: { val }, monthlyLimit: { val: '10000' } },
+        }),
+      ).toEqual([{ span: 'week', used: null, resetsAt: end }]);
+    }
+    expect(grokWindows({ config: { used: { val: '20' }, monthlyLimit: { val: '100' } } })).toEqual([
+      { span: 'month', used: 20, resetsAt: null },
+    ]);
+    expect(grokWindows({ config: amounts })).toEqual([{ span: 'month', used: 20, resetsAt: null }]);
+    expect(grokWindows({ config: { ...amounts, used: {} } })).toEqual([
+      { span: 'month', used: 0, resetsAt: null },
+    ]);
+    expect(
+      grokWindows({ config: { ...amounts, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY' } } }),
+    ).toBeUndefined();
+    expect(grokWindows({ config: { monthlyLimit: { val: 100 } } })).toBeUndefined();
     expect(grokWindows({ plan: 'Free' })).toBeUndefined();
   });
 

@@ -27,6 +27,7 @@ const storedWindow = z.object({
   span: z.union([z.enum(['five-hour', 'day', 'week', 'month']), z.number().positive()]).nullable(),
   model: z.string().min(1).max(200).optional(),
   used: z.number().min(0).max(1_000).nullable(),
+  remaining: z.number().int().nonnegative().optional(),
   resetsAt: z.number().nullable(),
 });
 const storedUsage = z.object({
@@ -71,9 +72,10 @@ export function usageStorage(folder: string): UsageStorage {
 
 function usageOf(stored: z.infer<typeof storedUsage>): Usage {
   return {
-    windows: stored.windows.map(({ model, ...window }) => ({
+    windows: stored.windows.map(({ model, remaining, ...window }) => ({
       ...window,
       ...(model === undefined ? {} : { model }),
+      ...(remaining === undefined ? {} : { remaining }),
     })),
     ...(stored.resets === undefined ? {} : { resets: stored.resets }),
     readAt: stored.readAt,

@@ -7,7 +7,7 @@ import pin from './pin.json';
 export const claudeCodeInstall: InstallSpec = {
   provider: 'claude-code',
   command: 'claude',
-  oldest: '2.1.330',
+  oldest: pin.version,
   // As in `2.1.330 (Claude Code)`.
   version: (output) => /(\d+\.\d+\.\d+\S*) \(Claude Code\)/.exec(output)?.[1] ?? null,
   pin,

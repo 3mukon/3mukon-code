@@ -8,9 +8,9 @@ import {
   type WindowSpan,
 } from '../../../accounts/shared/accounts';
 
-// Grok Build's undocumented extension methods behind its text interface's /usage (ADR-0017): how it is
+// Grok Build's undocumented extension methods behind its legacy /usage (ADR-0049): how it is
 // signed in, which it answers from its own settings, and the plan's current period, which it reads
-// from Grok's service. Checked as Grok Build 1.0.92 answers; an answer of another shape leaves the
+// from Grok's service. Checked with Grok Build 1.0.92 and 1.0.106; an answer of another shape leaves the
 // sign-in unknown or the usage unread.
 export const AUTH_INFO = '_x.ai/auth/info';
 export const BILLING = '_x.ai/billing';
@@ -22,16 +22,43 @@ const OWN_SIGN_IN = 'cached_token';
 const AUTH_REQUIRED = -32000;
 
 const authInfo = z.object({ methodId: z.string().nullable().optional() });
+// Legacy billing wraps amounts in cents. The provider omits val for a reported zero.
+const wholeCents = z
+  .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
+  .pipe(z.int().nonnegative());
+const cents = z
+  .object({ val: wholeCents.default(0) })
+  .nullish()
+  .catch(undefined);
+const percentage = z.number().nullish().catch(undefined);
 const billing = z.object({
   config: z.object({
     currentPeriod: z
       .object({ type: z.string().optional(), end: z.string().nullable().optional() })
       .nullable()
       .optional(),
-    creditUsagePercent: z.number().nullable().optional(),
+    creditUsagePercent: percentage,
+    monthlyLimit: cents,
+    used: cents,
     billingPeriodEnd: z.string().nullable().optional(),
   }),
 });
+
+const planUsage = z.object({
+  status: z.literal('ok'),
+  period: z.string().nullish(),
+  usedPercent: percentage,
+  resetsAt: z.string().nullish(),
+});
+
+// The unified CLI's account-level report, with no session id or model turn.
+function planWindows(answer: unknown): UsageWindow[] | undefined {
+  const parsed = planUsage.safeParse(answer);
+  if (!parsed.success) return undefined;
+  const { period, usedPercent, resetsAt } = parsed.data;
+  const end = Date.parse(resetsAt ?? '');
+  return periodWindow(spanOf(period?.toUpperCase()), usedPercent, end);
+}
 
 // How Grok is signed in: with the account its own sign-in stored, which holds the subscription, or
 // otherwise with a key; signed out when it names no sign-in.
@@ -48,13 +75,33 @@ export function grokSignIn(answer: unknown): SignIn {
 export function grokWindows(answer: unknown): UsageWindow[] | undefined {
   const parsed = billing.safeParse(answer);
   if (!parsed.success) return undefined;
-  const { currentPeriod, creditUsagePercent, billingPeriodEnd } = parsed.data.config;
+  const {
+    currentPeriod,
+    creditUsagePercent,
+    billingPeriodEnd,
+    monthlyLimit,
+    used: spent,
+  } = parsed.data.config;
   const end = Date.parse(currentPeriod?.end ?? billingPeriodEnd ?? '');
-  const used = creditUsagePercent == null ? null : Math.min(Math.max(creditUsagePercent, 0), 100);
+  const span =
+    spanOf(currentPeriod?.type) ?? (currentPeriod == null && monthlyLimit != null ? 'month' : null);
+  const monthlyPercent =
+    span === 'month' && spent != null && monthlyLimit != null && monthlyLimit.val > 0
+      ? (100 * spent.val) / monthlyLimit.val
+      : null;
+  return periodWindow(span, creditUsagePercent ?? monthlyPercent, end);
+}
+
+function periodWindow(
+  span: WindowSpan | null,
+  percent: number | null | undefined,
+  end: number,
+): UsageWindow[] | undefined {
+  const used = percent == null ? null : Math.min(Math.max(percent, 0), 100);
   if (used === null && Number.isNaN(end)) return undefined;
   return [
     {
-      span: spanOf(currentPeriod?.type),
+      span,
       used,
       resetsAt: Number.isNaN(end) ? null : end,
     },
@@ -64,9 +111,10 @@ export function grokWindows(answer: unknown): UsageWindow[] | undefined {
 // The period's span from its type, such as USAGE_PERIOD_TYPE_WEEKLY.
 function spanOf(type: string | undefined): WindowSpan | null {
   if (type === undefined) return null;
-  if (type.endsWith('_DAILY')) return 'day';
-  if (type.endsWith('_WEEKLY')) return 'week';
-  if (type.endsWith('_MONTHLY')) return 'month';
+  const period = type.split('_').at(-1);
+  if (period === 'DAILY') return 'day';
+  if (period === 'WEEKLY') return 'week';
+  if (period === 'MONTHLY') return 'month';
   return null;
 }
 
@@ -75,18 +123,21 @@ function spanOf(type: string | undefined): WindowSpan | null {
 export async function readGrokAccount(
   connection: ClientConnection,
   withUsage: boolean,
+  readPlan?: () => Promise<unknown>,
 ): Promise<AccountRead> {
   const signIn = grokSignIn(await connection.agent.request(AUTH_INFO, {}));
   if (!withUsage || signIn.state !== 'signed-in' || signIn.method !== 'subscription') {
     return { signIn };
   }
-  let answer: unknown;
+  let windows: UsageWindow[] | undefined;
   try {
-    answer = await connection.agent.request(BILLING, {});
+    windows =
+      readPlan === undefined
+        ? grokWindows(await connection.agent.request(BILLING, {}))
+        : planWindows(await readPlan());
   } catch (error) {
     return { signIn, usageProblem: problemOf(error) };
   }
-  const windows = grokWindows(answer);
   return windows === undefined
     ? { signIn, usageProblem: 'unreadable' }
     : { signIn, usage: { windows } };

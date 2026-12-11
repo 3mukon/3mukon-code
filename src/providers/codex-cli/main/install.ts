@@ -1,9 +1,8 @@
 import type { InstallSpec } from '../../../installs/main/install';
 import pin from './pin.json';
 
-// Codex's CLI (ADR-0039): `codex` on the PATH, at the version whose app-server protocol the adapter's
-// types were generated from, or newer. The app's copy is Codex's build for macOS on Apple silicon, with
-// the tools that lie beside its binary.
+// Codex's CLI (ADR-0039): `codex` on the PATH, at the oldest compatible app-server version or newer.
+// The app's copy includes the tools beside Codex's binary for macOS on Apple silicon.
 export const codexInstall: InstallSpec = {
   provider: 'codex-cli',
   command: 'codex',

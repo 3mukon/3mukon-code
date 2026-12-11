@@ -670,6 +670,7 @@
       "model": "{{window}} · {{model}}"
     },
     "used": "已用 {{share}}",
+    "remaining": "剩余 {{count}}",
     "unreported": "未提供用量",
     "resets": "{{time}}重置",
     "readAt": "读取于{{when}}",
@@ -677,8 +678,7 @@
     "problem": {
       "refused": "无法获取此登录的用量，重新登录或许有用。",
       "unreachable": "无法向 {{provider}} 询问用量。",
-      "unreadable": "{{provider}} 的回答格式无法读取。",
-      "unoffered": "{{provider}} 不向其他程序提供用量限额。"
+      "unreadable": "{{provider}} 的回答格式无法读取。"
     },
     "resetsLeft_other": "剩余 {{count}} 次重置",
     "reset": "重置限额",

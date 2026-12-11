@@ -23,14 +23,15 @@ export interface UsageWindow {
   // How much of the window is used, in percent; null where the provider gives the window's reset but
   // not its use.
   used: number | null;
+  // The remaining count where the provider reports a balance without a percentage.
+  remaining?: number;
   // When the window resets, in milliseconds since the epoch; null when the provider does not say.
   resetsAt: number | null;
 }
 
 // Why a subscription's usage could not be read: the provider could not fetch it for the sign-in it
-// holds, the app could not ask the provider, the provider answered in a shape the app does not read, or
-// the provider offers no program its usage limits at all, as Antigravity does not.
-export type UsageProblem = 'refused' | 'unreachable' | 'unreadable' | 'unoffered';
+// holds, the app could not ask the provider, or the provider answered in a shape the app cannot read.
+export type UsageProblem = 'refused' | 'unreachable' | 'unreadable';
 
 // What a failed request for the usage says of why: refused when the provider's message speaks of the
 // sign-in or of access, unreachable otherwise.

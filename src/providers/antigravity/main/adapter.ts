@@ -18,6 +18,7 @@ import {
   type ToolCallUpdate,
 } from '@agentclientprotocol/sdk';
 import type { AccountNews, AccountSource } from '../../../accounts/main/source';
+import type { UsageWindow } from '../../../accounts/shared/accounts';
 import type { Binary, ProviderInstall } from '../../../installs/main/install';
 import {
   type HostContextDelivery,
@@ -52,7 +53,7 @@ import {
 import { inboxContext, INBOX_CONTEXT_URI } from '../../../sessions/shared/inbox';
 import { countedLevel } from '../../../sessions/shared/levels';
 import { registeredTool } from '../../../sessions/shared/toolset-result';
-import { isSignInError, readAntigravityAccount } from './account';
+import { isSignInError, quotaArgs, quotaWindows, readAntigravityAccount } from './account';
 import { spawnAgy, type AgyProcess, type StartAgy } from './process';
 import {
   approvalResult,
@@ -120,6 +121,7 @@ export type AntigravityProviderOptions = {
   | {
       // Starts an Antigravity process; tests put a fake in place of Antigravity.
       startAgy: StartAgy;
+      readUsage: (cwd: string) => Promise<UsageWindow[]>;
     }
 );
 
@@ -171,20 +173,34 @@ export function createAntigravityProvider(
   };
   // A probe runs the binary that runs now, kept from the moment it starts, so that closing ends one still
   // starting.
-  const probeStart: StartAgy =
-    'startAgy' in options
-      ? options.startAgy
-      : async (cwd, args) => fromBinary(await options.install.current())(cwd, args);
   const probes = new Probes();
-  const probeConnect: ProbeConnect = (cwd, handlers) =>
-    connectAgy(
-      (folder, args) => probes.start(() => probeStart(folder, args)),
-      cwd,
-      PROBE_ARGS,
-      false,
-      handlers,
-      clientVersion,
-    );
+  const probeCommands = async () => {
+    if ('startAgy' in options) return options;
+    const binary = await options.install.current();
+    return {
+      startAgy: fromBinary(binary),
+      async readUsage(cwd: string) {
+        const answer = await probes.readJson(binary.path, quotaArgs(binary.version), cwd, {
+          ...process.env,
+          ...launchEnv(binary),
+        });
+        return quotaWindows(answer, binary.version);
+      },
+    };
+  };
+  const connectProbe =
+    (start: StartAgy): ProbeConnect =>
+    (cwd, handlers) =>
+      connectAgy(
+        (folder, args) => probes.start(() => start(folder, args)),
+        cwd,
+        PROBE_ARGS,
+        false,
+        handlers,
+        clientVersion,
+      );
+  const probeConnect: ProbeConnect = async (cwd, handlers) =>
+    connectProbe((await probeCommands()).startAgy)(cwd, handlers);
   const listeners = new Set<(news: AccountNews) => void>();
   const link: AccountLink = {
     hear(news) {
@@ -262,11 +278,12 @@ export function createAntigravityProvider(
     },
     // Through a short-lived process in a throwaway folder.
     readAccount(withUsage) {
-      return inProbeFolder('antigravity-account-', (cwd) =>
-        withAgy(probeConnect, cwd, ({ connection }) =>
-          readAntigravityAccount(connection, withUsage),
-        ),
-      );
+      return inProbeFolder('antigravity-account-', async (cwd) => {
+        const cli = await probeCommands();
+        return withAgy(connectProbe(cli.startAgy), cwd, ({ connection }) =>
+          readAntigravityAccount(connection, withUsage ? () => cli.readUsage(cwd) : undefined),
+        );
+      });
     },
     // Antigravity's own sign-in in a terminal (ACP's terminal sign-in), which it offers as
     // `terminal-login` with these arguments.

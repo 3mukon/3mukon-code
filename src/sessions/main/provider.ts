@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -319,6 +320,42 @@ export class Probes {
   private closing = false;
   private readonly starting = new Set<Promise<unknown>>();
   private readonly running = new Set<ProbeProcess>();
+
+  // Runs a provider's one-shot JSON command. Only its structured stdout reaches the adapter.
+  async readJson(
+    file: string,
+    args: string[],
+    cwd: string,
+    env?: NodeJS.ProcessEnv,
+  ): Promise<unknown> {
+    const probe = await this.start(() => {
+      const { promise: output, resolve } = Promise.withResolvers<string | null>();
+      const child = execFile(
+        file,
+        args,
+        { cwd, env, timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
+        (error, stdout) => {
+          resolve(error === null ? stdout : null);
+        },
+      );
+      child.stdin?.end();
+      return {
+        output,
+        ended: output,
+        async stop() {
+          child.kill('SIGKILL');
+          await output;
+        },
+      };
+    });
+    const stdout = await probe.output;
+    if (stdout === null) throw new Error('The provider command failed.');
+    try {
+      return JSON.parse(stdout) as unknown;
+    } catch {
+      return null;
+    }
+  }
 
   // Starts a probe and keeps it until it ends. Rejects once the provider is closing; a probe that
   // starts as it closes is stopped first.
