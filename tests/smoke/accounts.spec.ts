@@ -114,3 +114,130 @@ test('a sign-in downloads the app’s copy of a provider that is not installed, 
     data.remove();
   }
 });
+
+test('long usage window names show in full when space allows and adapt in narrower panels without overflowing', async () => {
+  const data = dataFolder();
+  try {
+    const now = Date.now();
+    writeFileSync(
+      join(data.path, 'accounts.json'),
+      JSON.stringify({
+        usage: {
+          'claude-code': {
+            windows: [
+              { span: 'five-hour', used: 12, resetsAt: now + 3_600_000 },
+              {
+                model: 'A Very Long Custom Model Group Name That Exceeds A Half Screen Panel',
+                span: 'week',
+                used: 25,
+                resetsAt: now + 7 * 86_400_000,
+              },
+            ],
+            readAt: now - 60_000,
+          },
+          antigravity: {
+            windows: [
+              { model: 'Gemini Models', span: 'week', used: 10, resetsAt: now + 7 * 86_400_000 },
+              { model: 'Gemini Models', span: 'five-hour', used: 41, resetsAt: now + 3_600_000 },
+              { model: 'Claude and GPT models', span: 'week', used: 0, resetsAt: null },
+              { model: 'Claude and GPT models', span: 'five-hour', used: 0, resetsAt: null },
+            ],
+            readAt: now - 60_000,
+          },
+        },
+      }),
+    );
+    const empty = join(data.path, 'no-clis');
+    mkdirSync(empty);
+    const app = await launchWith(data.path, {
+      args: ['--lang=en-US'],
+      providerPath: empty,
+    });
+    try {
+      const window = await app.firstWindow();
+      await window.getByRole('button', { name: 'Accounts' }).click();
+      const accounts = window.getByRole('main').getByRole('region', { name: 'Accounts' });
+      const claude = accounts.getByRole('listitem').filter({
+        has: window.getByRole('heading', { name: 'Claude Code', exact: true }),
+      });
+      const antigravity = accounts.getByRole('listitem').filter({
+        has: window.getByRole('heading', { name: 'Antigravity', exact: true }),
+      });
+      await expect(antigravity).toContainText('Weekly limit · Gemini models');
+      await expect(antigravity).toContainText('Weekly limit · Claude and GPT models');
+
+      const measure = (provider: typeof antigravity) =>
+        provider.evaluate((item) => {
+          const panel = item.closest('div');
+          const rows = Array.from(item.querySelectorAll('ul > li')).map((row) => {
+            const [name, bar, text] = Array.from(row.children) as HTMLElement[];
+            if (name === undefined || bar === undefined || text === undefined) {
+              throw new Error('Expected three cells in a usage row.');
+            }
+            const nameBox = name.getBoundingClientRect();
+            const barBox = bar.getBoundingClientRect();
+            const textBox = text.getBoundingClientRect();
+            return {
+              truncated: name.scrollWidth > name.clientWidth + 1,
+              nameLeft: nameBox.left,
+              nameTop: nameBox.top,
+              nameBottom: nameBox.bottom,
+              barLeft: barBox.left,
+              barTop: barBox.top,
+              barBottom: barBox.bottom,
+              textLeft: textBox.left,
+              textTop: textBox.top,
+              textWidth: textBox.width,
+            };
+          });
+          return {
+            overflow: panel !== null && panel.scrollWidth > panel.clientWidth + 1,
+            rows,
+          };
+        });
+
+      // Wide panel (default 1280px window): full names, aligned bars and readouts on one row each.
+      const wide = await measure(antigravity);
+      expect(wide.overflow).toBe(false);
+      expect(wide.rows).toHaveLength(4);
+      expect(wide.rows.every((row) => !row.truncated)).toBe(true);
+      const wideBarLeft = wide.rows[0]?.barLeft ?? 0;
+      const wideTextLeft = wide.rows[0]?.textLeft ?? 0;
+      expect(wide.rows.every((row) => Math.abs(row.barLeft - wideBarLeft) < 1)).toBe(true);
+      expect(wide.rows.every((row) => Math.abs(row.textLeft - wideTextLeft) < 1)).toBe(true);
+      expect(wide.rows.every((row) => Math.abs(row.nameTop - row.textTop) < 4)).toBe(true);
+
+      // Even an unusually long model name stays within the panel and leaves at least 10rem for the
+      // readout in wide 3-column mode.
+      await window.setViewportSize({ width: 760, height: 640 });
+      const constrained = await measure(claude);
+      expect(constrained.overflow).toBe(false);
+      expect(constrained.rows.every((row) => row.textWidth >= 159)).toBe(true);
+
+      // Medium panel (720px window with sidebar -> ~460px inner width, between 16rem and 30rem):
+      // full names sit on their own line above the aligned bar and readout.
+      await window.setViewportSize({ width: 720, height: 640 });
+      const medium = await measure(antigravity);
+      expect(medium.overflow).toBe(false);
+      expect(medium.rows.every((row) => !row.truncated)).toBe(true);
+      expect(medium.rows.every((row) => row.barTop >= row.nameBottom - 1)).toBe(true);
+      expect(medium.rows.every((row) => Math.abs(row.barTop - row.textTop) < 8)).toBe(true);
+      const mediumTextLeft = medium.rows[0]?.textLeft ?? 0;
+      expect(medium.rows.every((row) => Math.abs(row.textLeft - mediumTextLeft) < 1)).toBe(true);
+
+      // Narrow split panel (< 16rem inner width): stack cleanly without overflowing.
+      await window.getByRole('button', { name: 'New session' }).click();
+      await expect(
+        window.getByRole('main').getByRole('region', { name: 'New session' }),
+      ).toBeVisible();
+      const narrow = await measure(antigravity);
+      expect(narrow.overflow).toBe(false);
+      expect(narrow.rows.every((row) => row.barTop >= row.nameBottom - 1)).toBe(true);
+      expect(narrow.rows.every((row) => row.textTop >= row.barBottom - 1)).toBe(true);
+    } finally {
+      await app.close();
+    }
+  } finally {
+    data.remove();
+  }
+});

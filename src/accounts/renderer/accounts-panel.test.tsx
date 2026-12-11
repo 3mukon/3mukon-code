@@ -86,6 +86,29 @@ describe('AccountsPanel', () => {
     expect(screen.queryByRole('meter')).toBeNull();
   });
 
+  it('lets long model-group window names expand within a responsive subgrid', () => {
+    const account: ProviderAccount = {
+      provider: 'antigravity',
+      signIn: { state: 'signed-in', method: 'subscription' },
+      usage: {
+        windows: [
+          { model: 'Gemini Models', span: 'week', used: 10, resetsAt: now + 60_000 },
+          { model: 'Claude and GPT models', span: 'five-hour', used: 0, resetsAt: null },
+        ],
+        readAt: now,
+      },
+      resettable: false,
+      reading: false,
+    };
+    render(<AccountsPanel bridge={bridge()} accounts={[account]} onSignIn={vi.fn()} />);
+    expect(screen.getByText('Weekly limit · Gemini models')).toBeTruthy();
+    const label = screen.getByText('5-hour limit · Claude and GPT models');
+    expect(label.getAttribute('title')).toBe('5-hour limit · Claude and GPT models');
+    expect(label.className).not.toContain('w-36');
+    const list = label.closest('ul');
+    expect(list?.className).toContain('minmax(9rem,max-content)');
+  });
+
   it('offers Sign In for a provider not signed in, and Codex’s reset, saying what it did', async () => {
     const given = bridge();
     const onSignIn = vi.fn();

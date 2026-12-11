@@ -1,6 +1,13 @@
 import type { TFunction } from 'i18next';
 import type { UsageWindow } from '../shared/accounts';
 
+// Normalizes mid-phrase "Model" / "Models" in a provider's model-group label (such as "Gemini
+// Models" beside "Claude and GPT models") to sentence case, leaving leading words and hyphenated
+// model identifiers untouched.
+function modelGroupLabel(model: string): string {
+  return model.replace(/(\s+)Model(s?)\b(?!-)/g, '$1model$2');
+}
+
 // A window's name: by its span, such as 5-hour limit or Weekly limit, with the models it holds alone.
 export function windowName(t: TFunction, window: UsageWindow): string {
   const { span } = window;
@@ -12,7 +19,7 @@ export function windowName(t: TFunction, window: UsageWindow): string {
         : t(`accounts.window.${span}`);
   return window.model === undefined
     ? name
-    : t('accounts.window.model', { window: name, model: window.model });
+    : t('accounts.window.model', { window: name, model: modelGroupLabel(window.model) });
 }
 
 // A share in percent, such as 62%, in the window's language.

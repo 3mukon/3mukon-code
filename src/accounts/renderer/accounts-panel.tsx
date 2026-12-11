@@ -70,7 +70,7 @@ export function AccountsPanel({ bridge, accounts, onSignIn }: AccountsPanelProps
 
   return (
     <div className="h-full overflow-y-auto px-5 py-4">
-      <ul className="flex flex-col">
+      <ul className="@container flex flex-col">
         {accounts.map((account) => (
           <li
             key={account.provider}
@@ -124,11 +124,20 @@ export function AccountsPanel({ bridge, accounts, onSignIn }: AccountsPanelProps
   );
 }
 
-// A window's row: its name and bar, then what it says, beside them while 10rem are left there, and on
-// a line of its own below them in a narrower panel, rather than squeezed a word or a character to a
-// line.
-const ROW = 'flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[12px]';
-const ROW_TEXT = 'min-w-[min(10rem,100%)] flex-1';
+// A provider's usage rows share a subgrid that adapts to the panel's width: three columns from
+// 30rem so the name column grows to fit its longest label (at least 9rem) while keeping 10rem for
+// the readout and aligning every bar; two columns from 16rem with the name on its own full-width
+// line above the bar and readout; and one column below 16rem so a narrow panel never squeezes the
+// readout word by word.
+const LIST =
+  'grid grid-cols-1 gap-x-3 gap-y-2 text-[12px] @min-[16rem]:grid-cols-[auto_minmax(0,1fr)] @min-[30rem]:grid-cols-[minmax(9rem,max-content)_auto_minmax(10rem,1fr)] @min-[30rem]:gap-y-1.5';
+const ROW =
+  'grid grid-cols-subgrid items-baseline gap-y-0.5 @min-[16rem]:col-span-2 @min-[30rem]:col-span-3';
+const ROW_NAME =
+  'min-w-0 break-words text-muted @min-[16rem]:col-span-2 @min-[30rem]:col-span-1 @min-[30rem]:truncate';
+const BAR =
+  'my-1 h-1.5 w-20 shrink-0 self-start rounded-full border @min-[16rem]:my-0 @min-[16rem]:mt-1.5';
+const ROW_TEXT = 'min-w-0';
 
 // A subscription's windows with when they were read, and why the last read could not read them anew;
 // while none were ever read, a dashed bar and why they could not be; nothing otherwise.
@@ -137,10 +146,13 @@ function Usage({ account, now }: { account: ProviderAccount; now: number }) {
   const { usage, usageProblem } = account;
   const provider = t(`providers.${account.provider}`);
   if (usage === undefined) {
+    const label = t('accounts.window.other');
     return usageProblem === undefined ? null : (
-      <ul className="mt-2 flex flex-col gap-1.5">
+      <ul className={`mt-2 ${LIST}`}>
         <li className={ROW}>
-          <span className="w-36 shrink-0 truncate text-muted">{t('accounts.window.other')}</span>
+          <span className={ROW_NAME} title={label}>
+            {label}
+          </span>
           <UnknownBar />
           <span className={`${ROW_TEXT} text-faint`}>{problemText(t, usageProblem, provider)}</span>
         </li>
@@ -149,7 +161,7 @@ function Usage({ account, now }: { account: ProviderAccount; now: number }) {
   }
   return (
     <div className="mt-2">
-      <ul className="flex flex-col gap-1.5">
+      <ul className={LIST}>
         {usage.windows.map((window) => (
           <WindowRow
             key={`${String(window.span)}\n${window.model ?? ''}`}
@@ -176,7 +188,7 @@ function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
     used === null ? '' : used >= 100 ? 'bg-del' : used >= NEARLY_USED ? 'bg-wait' : 'bg-ink';
   return (
     <li className={ROW}>
-      <span className="w-36 shrink-0 truncate text-muted" title={name}>
+      <span className={ROW_NAME} title={name}>
         {name}
       </span>
       {used === null ? (
@@ -188,7 +200,7 @@ function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(used)}
-          className="mt-1.5 h-1.5 w-20 shrink-0 self-start overflow-hidden rounded-full border border-line"
+          className={`${BAR} overflow-hidden border-line`}
         >
           <span className={`block h-full ${fill}`} style={{ width: `${String(used)}%` }} />
         </span>
@@ -212,12 +224,7 @@ function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
 
 // A bar whose share is not known: its outline alone, dashed.
 function UnknownBar() {
-  return (
-    <span
-      aria-hidden="true"
-      className="mt-1.5 h-1.5 w-20 shrink-0 self-start rounded-full border border-dashed border-faint"
-    />
-  );
+  return <span aria-hidden="true" className={`${BAR} border-dashed border-faint`} />;
 }
 
 // Why the usage could not be read, briefly: the provider could not fetch it for the sign-in it holds,

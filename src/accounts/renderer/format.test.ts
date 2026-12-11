@@ -14,6 +14,21 @@ describe('the accounts’ formats', () => {
     expect(windowName(t, { span: 'week', model: 'Opus', used: 1, resetsAt: null })).toBe(
       'Weekly limit · Opus',
     );
+    expect(windowName(t, { span: 'week', model: 'Gemini Models', used: 1, resetsAt: null })).toBe(
+      'Weekly limit · Gemini models',
+    );
+    expect(
+      windowName(t, { span: 'five-hour', model: 'Claude and GPT models', used: 1, resetsAt: null }),
+    ).toBe('5-hour limit · Claude and GPT models');
+    expect(windowName(t, { span: 'week', model: 'Gemini Model', used: 1, resetsAt: null })).toBe(
+      'Weekly limit · Gemini model',
+    );
+    expect(windowName(t, { span: 'week', model: 'Model', used: 1, resetsAt: null })).toBe(
+      'Weekly limit · Model',
+    );
+    expect(windowName(t, { span: 'week', model: 'Custom Model-X', used: 1, resetsAt: null })).toBe(
+      'Weekly limit · Custom Model-X',
+    );
     expect(windowName(t, { span: 720, used: 1, resetsAt: null })).toBe('12-hour limit');
     expect(windowName(t, { span: null, used: null, resetsAt: null })).toBe('Usage limit');
   });
