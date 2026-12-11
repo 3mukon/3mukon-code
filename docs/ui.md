@@ -32,7 +32,7 @@ Each panel is a pane with a header, which can lie in the title bar, holding its 
 | File | A file rendered in its format, or its raw text in the editor, with a toggle between them at the header's end (ADR-0011, ADR-0018) | DOC-mod-files |
 | Terminal | The user's login shell in a folder, or a provider's sign-in command (ADR-0015, ADR-0016) | DOC-mod-terminal |
 | Archived sessions | The archived sessions, searchable, each unarchived or removed from its row | DOC-mod-sessions |
-| Accounts | Each provider's sign-in and its subscription's usage limits (ADR-0017) | DOC-mod-accounts |
+| Accounts | Each provider's sign-in and its subscription's usage limits (ADR-0049) | DOC-mod-accounts |
 | Settings | The language, the appearance, whether tooltips show, Browser use and Computer use | DOC-mod-settings, DOC-mod-browser, DOC-mod-computer |
 | Browser tab | A tab of the app's browser, live, with Back, Forward and Reload; or a preview of an agent's Chrome tab with its age and Open in Chrome (ADR-0027, ADR-0030) | DOC-mod-browser |
 | App window | A preview of another app's window, with its age and Switch to (ADR-0027) | DOC-mod-computer |
