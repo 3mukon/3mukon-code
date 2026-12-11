@@ -1087,6 +1087,7 @@ describe('SessionHost coordination', () => {
         from: child.id,
         fromTitle: 'Write the tests',
         summary: 'Tests written',
+        bodyInfo: { bytes: 12, hasDetails: true },
         sentAt: sent.sentAt,
       },
     ]);
@@ -1097,9 +1098,27 @@ describe('SessionHost coordination', () => {
     });
     // Told once: the next moments carry nothing.
     expect(coordinator.notices(parent)).toBeUndefined();
-    expect(coordinator.inbox(parent)).toMatchObject([{ id: sent.id, read: false }]);
+    expect(coordinator.inbox(parent)).toMatchObject([
+      { id: sent.id, read: false, bodyInfo: { bytes: 12, hasDetails: true } },
+    ]);
     expect(coordinator.read(parent, sent.id)).toMatchObject({ body: 'All 12 pass.', read: true });
     expect(() => coordinator.read(child.id, sent.id)).toThrow('no message');
+  });
+
+  it('describes empty and duplicate bodies truthfully and counts UTF-8 bytes without opening them', async () => {
+    const { coordinator, parent } = await withParent();
+    const child = await coordinator.start(parent, { prompt: 'Write the tests' });
+    for (const [body, bytes, hasDetails] of [
+      ['', 0, false],
+      [' 摘要 ', 8, false],
+      ['细节🧪', 10, true],
+    ] as const) {
+      const sent = coordinator.send(child.id, parent, '摘要', body);
+      expect(coordinator.inbox(parent).find((entry) => entry.id === sent.id)).toMatchObject({
+        read: false,
+        bodyInfo: { bytes, hasDetails },
+      });
+    }
   });
 
   it('reports a child’s failed or interrupted turn and its provider stopping to its parent, as the app’s, waking it', async () => {

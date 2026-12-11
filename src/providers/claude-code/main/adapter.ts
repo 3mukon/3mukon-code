@@ -620,7 +620,11 @@ class ClaudeCodeSession implements ProviderSession {
   // The switches sent to the running process and not yet answered, which a gateway switch lets
   // finish there first.
   private readonly sent = new Set<Promise<void>>();
-  // The title last reported.
+  // An asynchronous count belongs to the query and model request that asked for it.
+  private contextRevision = 0;
+  private contextSelection = 0;
+  private requestUsage: { id: string; input: number; used: number; streaming: boolean } | undefined;
+  private lastUsed: number | undefined;
   private title: string | undefined;
 
   // Resolves once Claude Code has started and answered the SDK's initialization.
@@ -671,10 +675,7 @@ class ClaudeCodeSession implements ProviderSession {
     // During a turn, Claude Code takes the message into it between tool calls, or else runs it as the
     // next turn once the running one ends.
     const duringTurn = this.turnRunning;
-    if (!duringTurn) {
-      this.turnRunning = true;
-      this.onEvent({ type: 'turn-started' });
-    }
+    if (!duringTurn) this.startTurn();
     this.onEvent({
       type: 'message',
       id: delivery?.messageId ?? randomUUID(),
@@ -691,8 +692,7 @@ class ClaudeCodeSession implements ProviderSession {
     if (this.switching !== null) await this.switching;
     if (this.closed) throw new Error('The session is closed.');
     if (this.turnRunning) throw new Error('A turn is running.');
-    this.turnRunning = true;
-    this.onEvent({ type: 'turn-started' });
+    this.startTurn();
     this.connection.contextOnly = this.push([], context, delivery);
   }
 
@@ -819,7 +819,12 @@ class ClaudeCodeSession implements ProviderSession {
       await query.setModel(model ?? undefined);
       this.settings.model = model;
     });
+    this.contextRevision++;
+    this.contextSelection++;
+    this.lastUsed = undefined;
+    this.requestUsage = undefined;
     this.onEvent({ type: 'settings', model });
+    void this.refreshContext(true);
   }
 
   async setEffort(effort: ReasoningEffort | null): Promise<void> {
@@ -965,7 +970,7 @@ class ClaudeCodeSession implements ProviderSession {
   // Waits for Claude Code's initialization, which lists the models the session can use, and puts the
   // process on the session's sandbox level before any message. The level goes in as flag settings,
   // since the SDK's own sandbox option cannot go beside a gateway's settings file.
-  private async initialize(): Promise<void> {
+  private async initialize(gatewayChanged = false): Promise<void> {
     const init = await this.connection.query.initializationResult();
     await this.connection.query.applyFlagSettings(
       sandboxSettings(this.settings.sandbox, this.settings.folders, false),
@@ -975,23 +980,46 @@ class ClaudeCodeSession implements ProviderSession {
       const servers = await this.connection.query.mcpServerStatus().catch(() => []);
       this.reportAvailability(this.connection, servers, usage?.model);
     }
+    if (gatewayChanged) this.onEvent({ type: 'settings', gateway: this.settings.gateway });
     this.onEvent({ type: 'models', models: modelOptions(init.models, usage?.model) });
     if (usage !== undefined) {
-      this.onEvent({ type: 'context', used: usage.totalTokens, size: usage.maxTokens });
+      this.onEvent({
+        type: 'context',
+        used: usage.totalTokens,
+        size: usage.maxTokens,
+        estimatedSize: true,
+        fallbackUsed: true,
+      });
     }
   }
 
-  // After each turn, how much of the context window the conversation takes, from Claude Code's own
-  // count without asking the API, and the title Claude Code keeps for the session, where it keeps
-  // one: the one the user gave it or the one it wrote itself. Its summary is not taken, since without
-  // such a title it is the latest prompt, which would retitle the session with every message, and
-  // the host's first message stands in for the title instead.
-  private async afterTurn(): Promise<void> {
-    // Without a count, or once the session has closed, nothing is reported; the next turn tries again.
-    const usage = await this.process().then(countContext, () => undefined);
-    if (usage !== undefined) {
-      this.onEvent({ type: 'context', used: usage.totalTokens, size: usage.maxTokens });
-    }
+  // The SDK's count is asynchronous. A newer model request may already have reported its own usage.
+  private async refreshContext(estimated: boolean): Promise<void> {
+    const query = this.connection.query;
+    const selection = this.contextSelection;
+    const revision = this.contextRevision;
+    const usage = await countContext(query);
+    if (
+      !usage ||
+      this.closed ||
+      this.connection.query !== query ||
+      selection !== this.contextSelection
+    )
+      return;
+    const current = revision === this.contextRevision;
+    if (!current && !estimated) return;
+    if (current) this.lastUsed = estimated ? undefined : usage.totalTokens;
+    this.onEvent({
+      type: 'context',
+      used: current ? usage.totalTokens : null,
+      size: usage.maxTokens,
+      ...(estimated ? { estimatedSize: true, fallbackUsed: true } : {}),
+    });
+  }
+
+  private async afterTurn(completed: boolean): Promise<void> {
+    await this.refreshContext(!completed);
+    // Without a title, the SDK's summary repeats the latest prompt. Only report a title it actually kept.
     try {
       const info = await getSessionInfo(this.settings.sessionId, { dir: this.settings.cwd });
       const title = info?.customTitle;
@@ -1060,15 +1088,18 @@ class ClaudeCodeSession implements ProviderSession {
       return;
     }
     this.settings.gateway = gateway;
+    this.contextRevision++;
+    this.contextSelection++;
+    this.lastUsed = undefined;
+    this.requestUsage = undefined;
     this.connection = this.connect();
     try {
-      await this.initialize();
+      await this.initialize(true);
     } catch (error) {
       this.connection.query.close();
       this.connection.access?.close();
       throw toolsetError(error, this.connection.access);
     }
-    this.onEvent({ type: 'settings', gateway });
   }
 
   // Every canUseTool call waits here for the user's answer, or for the SDK to give up on it.
@@ -1113,6 +1144,53 @@ class ClaudeCodeSession implements ProviderSession {
     return this.closed || this.settings.gateway !== null ? null : this.connection.query;
   }
 
+  // Use the parent model request's occupancy, including cached input. A subagent owns a different window.
+  private receiveContext(message: SDKMessage): void {
+    if (
+      (message.type !== 'assistant' && message.type !== 'stream_event') ||
+      message.parent_tool_use_id !== null
+    )
+      return;
+    let used: number | undefined;
+    const event = message.type === 'stream_event' ? message.event : undefined;
+    const response =
+      message.type === 'assistant'
+        ? message.message
+        : event?.type === 'message_start'
+          ? event.message
+          : undefined;
+    if (response) {
+      const { usage } = response as Partial<typeof response>;
+      if (!usage || response.model === '<synthetic>') return;
+      const input =
+        usage.input_tokens +
+        (usage.cache_creation_input_tokens ?? 0) +
+        (usage.cache_read_input_tokens ?? 0);
+      const total = input + usage.output_tokens;
+      if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(total)) return;
+      const previous = this.requestUsage?.id === response.id ? this.requestUsage : undefined;
+      used = Math.max(total, previous?.used ?? 0);
+      this.requestUsage = {
+        id: response.id,
+        input,
+        used,
+        streaming: event?.type === 'message_start' || previous?.streaming === true,
+      };
+    } else if (event?.type === 'message_delta' && this.requestUsage?.streaming) {
+      const total = this.requestUsage.input + event.usage.output_tokens;
+      if (!Number.isSafeInteger(total)) return;
+      used = Math.max(this.requestUsage.used, total);
+      this.requestUsage.used = used;
+    } else if (event?.type === 'message_stop' && this.requestUsage) {
+      this.requestUsage.streaming = false;
+    }
+    if (used !== undefined && Number.isSafeInteger(used) && used > 0 && used !== this.lastUsed) {
+      this.lastUsed = used;
+      this.contextRevision++;
+      this.onEvent({ type: 'context', used });
+    }
+  }
+
   private async pump(connection: Connection): Promise<void> {
     let error: string | undefined;
     try {
@@ -1128,8 +1206,7 @@ class ClaudeCodeSession implements ProviderSession {
           !this.turnRunning &&
           !this.closing
         ) {
-          this.turnRunning = true;
-          this.onEvent({ type: 'turn-started' });
+          this.startTurn();
         }
         // A turn's first message names the model it runs, which the user may have switched.
         if (
@@ -1175,6 +1252,7 @@ class ClaudeCodeSession implements ProviderSession {
         // the turn did not take stays in its queue and runs in a turn of its own, as a background
         // task's notice does, whose acknowledgement settles its delivery.
         if (message.type === 'result') this.followUp = (message.queued_turn_count ?? 0) > 0;
+        this.receiveContext(message);
         this.hearAccount(message);
         for (const event of this.translator.live(message)) this.emit(event);
       }
@@ -1212,25 +1290,33 @@ class ClaudeCodeSession implements ProviderSession {
     this.onEvent(error === undefined ? { type: 'closed' } : { type: 'closed', error });
   }
 
+  private startTurn(): void {
+    this.turnRunning = true;
+    this.contextRevision++;
+    this.requestUsage = undefined;
+    this.lastUsed = undefined;
+    this.onEvent({ type: 'turn-started' });
+  }
+
   private emit(event: SessionEvent): void {
     if (event.type !== 'turn-ended') {
       this.onEvent(event);
       return;
     }
     this.turnRunning = false;
+    const completed = !this.interrupting && event.outcome === 'completed';
     if (this.interrupting) {
       this.interrupting = false;
       this.onEvent({ type: 'turn-ended', outcome: 'interrupted' });
     } else {
       this.onEvent(event);
     }
-    void this.afterTurn();
+    void this.afterTurn(completed);
     // Messages sent during the turn that it did not take make the next turn, which Claude Code starts
     // by itself; a gateway asked for meanwhile waits for its end.
     if (this.followUp) {
       this.followUp = false;
-      this.turnRunning = true;
-      this.onEvent({ type: 'turn-started' });
+      this.startTurn();
       return;
     }
     // A gateway asked for during the turn takes over before the next turn.

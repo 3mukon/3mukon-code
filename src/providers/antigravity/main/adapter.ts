@@ -616,6 +616,12 @@ class AntigravitySession implements ProviderSession {
   private access?: ToolsetAccess;
   private agent!: Agent;
   private sessionId = '';
+  private modelChanges = Promise.resolve();
+  private choosingModel: { reading?: Extract<SessionEvent, { type: 'context' }> } | undefined;
+  private readonly earlyUsage = new Map<
+    string,
+    Extract<SessionNotification['update'], { sessionUpdate: 'usage_update' }>
+  >();
   private readonly translator: Translator;
   // Each process's handlers act only while it is the session's current one. The first process is
   // number 1, so 0 stands for none, as while the process is being replaced.
@@ -662,20 +668,22 @@ class AntigravitySession implements ProviderSession {
     const settings = sessionSettings(options);
     const session = new AntigravitySession(settings, connect, link, onEvent);
     const attached = await session.attach(resumeId === null ? null : { load: true, resumeId });
-    session.use(attached);
     try {
-      if (resumeId !== null) onEvent({ type: 'replay-finished' });
-      await session.applySettings();
-      const current = session.choices();
-      onEvent({ type: 'mode', mode: settings.mode });
-      onEvent({
-        type: 'settings',
-        gateway: null,
-        model: current.model ?? null,
-        effort: current.effort ?? null,
-        sandbox: settings.sandbox,
+      await session.withModelSettings(async () => {
+        session.use(attached);
+        if (resumeId !== null) onEvent({ type: 'replay-finished' });
+        await session.applySettings();
+        const current = session.choices();
+        onEvent({ type: 'mode', mode: settings.mode });
+        onEvent({
+          type: 'settings',
+          gateway: null,
+          model: current.model ?? null,
+          effort: current.effort ?? null,
+          sandbox: settings.sandbox,
+        });
+        onEvent({ type: 'models', models: session.catalog.models });
       });
-      onEvent({ type: 'models', models: session.catalog.models });
     } catch (error) {
       session.generation = 0;
       session.access?.close();
@@ -845,10 +853,12 @@ class AntigravitySession implements ProviderSession {
   // Going back to the default sets the model the session started with, or the model's own level.
   async setModel(model: string | null): Promise<void> {
     await this.ready();
-    const value = model ?? this.catalog.defaultModel;
-    if (value !== undefined) await this.setOption(MODEL_OPTION, value);
-    this.settings.model = model;
-    this.onEvent({ type: 'settings', model });
+    await this.withModelSettings(async () => {
+      const value = model ?? this.catalog.defaultModel;
+      if (value !== undefined) await this.setOption(MODEL_OPTION, value);
+      this.settings.model = model;
+      this.onEvent({ type: 'settings', model });
+    });
   }
 
   async setEffort(effort: ReasoningEffort | null): Promise<void> {
@@ -1006,6 +1016,11 @@ class AntigravitySession implements ProviderSession {
     this.servedMode = attached.served;
     if (listed !== undefined) this.listed = listed;
     this.catalog = catalogOf(configOptions, this.listed);
+    const usage = this.earlyUsage.get(sessionId);
+    this.earlyUsage.clear();
+    if (usage && (this.settings.model === null || this.settings.model === this.choices().model)) {
+      this.reportUsage(usage);
+    }
     void agent.process.ended.then((error) => {
       if (generation === this.generation) this.finish(error);
     });
@@ -1016,7 +1031,14 @@ class AntigravitySession implements ProviderSession {
     return {
       update: ({ sessionId, update }) => {
         // Updates of other sessions, such as subagents', belong to those.
-        if (!current() || sessionId !== this.sessionId) return;
+        if (!current()) return;
+        if (this.sessionId === '' && update.sessionUpdate === 'usage_update')
+          this.earlyUsage.set(sessionId, update);
+        if (sessionId !== this.sessionId) return;
+        if (update.sessionUpdate === 'usage_update') {
+          this.reportUsage(update);
+          return;
+        }
         if (update.sessionUpdate === 'user_message_chunk' && !this.replaying) return;
         if (update.sessionUpdate === 'current_mode_update') {
           this.currentMode = update.currentModeId;
@@ -1049,6 +1071,29 @@ class AntigravitySession implements ProviderSession {
       await this.setOption(EFFORT_OPTION, effort);
     }
     await this.applyMode();
+  }
+
+  // Antigravity can send the new window before acknowledging a model choice. Publish the snapshot
+  // immediately after the settings it belongs to, including when two choices are queued.
+  private withModelSettings(apply: () => Promise<void>): Promise<void> {
+    const operation = this.modelChanges.then(async () => {
+      const pending: NonNullable<typeof this.choosingModel> = {};
+      this.choosingModel = pending;
+      try {
+        await apply();
+        if (pending.reading) this.onEvent(pending.reading);
+      } finally {
+        this.choosingModel = undefined;
+      }
+    });
+    this.modelChanges = operation.catch(() => undefined);
+    return operation;
+  }
+
+  private reportUsage({ used, size }: { used: number; size: number }): void {
+    const event = { type: 'context', used, size } as const;
+    if (this.choosingModel) this.choosingModel.reading = event;
+    else this.onEvent(event);
   }
 
   // Antigravity's mode behind the session's (ADR-0043), set where it differs. Should Antigravity refuse

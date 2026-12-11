@@ -5,6 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountNews } from '../../../accounts/main/source';
 import type { ProviderInstall } from '../../../installs/main/install';
 import type { Toolset, ToolsetAccess } from '../../../sessions/main/provider';
+import { Probes } from '../../../sessions/main/provider';
+import {
+  applyEvent,
+  initialSessionState,
+  type SessionState,
+} from '../../../sessions/shared/session-state';
 import type { SandboxLevel, SessionEvent } from '../../../sessions/shared/events';
 import { createCodexProvider } from './adapter';
 import { CodexError, type Launch, type Rpc, type RpcHandlers } from './rpc';
@@ -60,6 +66,8 @@ let threadName: string | null;
 // The model and effort Codex's own configuration names, as config/read gives them, and those a
 // trusted project's own settings name in its folder.
 let configured: { model: string | null; effort: string | null };
+let configuredWindow: number | undefined;
+let nativeProvider: string;
 let project: { folder: string; model: string; effort: string } | undefined;
 // The level of reasoning summaries Codex's own configuration names, as config/read gives it.
 let configuredSummary: string | null;
@@ -80,7 +88,7 @@ function reply(method: string, params: Params): unknown {
   const thread = (id: string) => ({
     thread: { id },
     model: params.model ?? config.model ?? own.model ?? 'gpt-default',
-    modelProvider: params.modelProvider ?? 'openai',
+    modelProvider: params.modelProvider ?? nativeProvider,
     sandbox: sandboxOf(params.sandbox),
     reasoningEffort: config.model_reasoning_effort ?? own.effort ?? 'medium',
   });
@@ -131,6 +139,7 @@ function reply(method: string, params: Params): unknown {
           model: own.model,
           model_reasoning_effort: own.effort,
           model_reasoning_summary: configuredSummary,
+          model_context_window: configuredWindow,
         },
         origins: {},
         layers: null,
@@ -419,6 +428,9 @@ beforeEach(() => {
   configured = { model: null, effort: null };
   project = undefined;
   configuredSummary = null;
+  configuredWindow = undefined;
+  nativeProvider = 'openai';
+  vi.spyOn(Probes.prototype, 'readJson').mockResolvedValue({ models: [] });
   failConfigRead = undefined;
   gatewaysDir = mkdtempSync(join(tmpdir(), 'codex-gateways-'));
   writeFileSync(
@@ -433,6 +445,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(gatewaysDir, { recursive: true, force: true });
 });
 
@@ -480,6 +493,76 @@ async function startSession(
   });
   return { session, events };
 }
+
+it('reads the bundled window for first-party threads and follows model switches and scoped reroutes', async () => {
+  const windows = [
+    {
+      slug: 'gpt-default',
+      context_window: 500_000,
+      max_context_window: 872_000,
+      effective_context_window_percent: 95,
+    },
+    {
+      slug: 'gpt-small',
+      context_window: 100_000,
+      max_context_window: 100_000,
+      effective_context_window_percent: 90,
+    },
+  ];
+  const read = vi.spyOn(Probes.prototype, 'readJson').mockResolvedValue({ models: windows });
+  configuredWindow = 200_000;
+  const { events, session } = await startSession();
+  const windowsSeen = () =>
+    events.filter((event) => event.type === 'context').map((event) => event.size);
+  expect(windowsSeen()).toEqual([190_000]);
+  expect(read).toHaveBeenCalledWith(
+    binary.path,
+    ['debug', 'models', '--bundled'],
+    '/work',
+    undefined,
+    expect.any(Number),
+  );
+  await session.setModel('gpt-small');
+  expect(windowsSeen()).toEqual([190_000, 90_000]);
+  current().emit('model/rerouted', { threadId: 'other', toModel: 'gpt-default' });
+  expect(windowsSeen()).toEqual([190_000, 90_000]);
+  current().emit('model/rerouted', { threadId: 'th1', toModel: 'gpt-default' });
+  expect(windowsSeen()).toEqual([190_000, 90_000, 190_000]);
+  const resumed: SessionEvent[] = [];
+  await provider().resume({ cwd: '/work', sessionId: 'th1' }, (event) => {
+    resumed.push(event);
+  });
+  const stored: SessionState = {
+    ...initialSessionState(),
+    model: null,
+    context: { used: 13000, size: 185000 },
+  };
+  expect(resumed.reduce(applyEvent, stored).context).toEqual(stored.context);
+  read.mockClear();
+  const gateway = await startSession({ gateway: 'work' });
+  expect(gateway.events.some((event) => event.type === 'context')).toBe(false);
+  nativeProvider = 'another';
+  const thirdParty = await startSession();
+  expect(thirdParty.events.some((event) => event.type === 'context')).toBe(false);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('only takes live occupancy from the current thread and model selection', async () => {
+  const { events, session } = await startSession();
+  const tokenUsage = {
+    last: { totalTokens: 13_000 },
+    total: { totalTokens: 90_000 },
+    modelContextWindow: 475_000,
+  };
+  current().emit('thread/tokenUsage/updated', { threadId: 'other', tokenUsage });
+  current().emit('thread/tokenUsage/updated', { threadId: 'th1', tokenUsage });
+  await session.send('Start the turn');
+  await session.setModel('gpt-small');
+  current().emit('thread/tokenUsage/updated', { threadId: 'th1', turnId: 'turn-1', tokenUsage });
+  expect(events.filter((event) => event.type === 'context')).toEqual([
+    { type: 'context', used: 13_000, size: 475_000 },
+  ]);
+});
 
 // One of the fake's models as an option, with the effort it runs when the session chooses none.
 function option(id: 'gpt-default' | 'gpt-small', defaultEffort: string, isDefault = false) {

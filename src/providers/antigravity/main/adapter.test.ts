@@ -118,6 +118,8 @@ const FORM: CreateElicitationRequest = {
 
 // What the fake Antigravity does; a test can change it.
 let replay: SessionUpdate[];
+let earlyUsage: boolean;
+let modelUsage: { used: number; size: number } | undefined;
 let pages: ListSessionsResponse[];
 let autoOffered: boolean;
 let signedIn: boolean;
@@ -128,6 +130,8 @@ let fakes: FakeAgy[];
 
 beforeEach(() => {
   replay = [];
+  earlyUsage = false;
+  modelUsage = undefined;
   pages = [];
   autoOffered = false;
   signedIn = true;
@@ -189,8 +193,18 @@ class FakeAgy {
           authMethods: [],
         };
       })
-      .onRequest('session/new', ({ params }) => {
+      .onRequest('session/new', async ({ params, client }) => {
         record('session/new', params);
+        if (earlyUsage) {
+          await client.notify('session/update', {
+            sessionId: 'agy-1',
+            update: { sessionUpdate: 'usage_update', used: 0, size: 1_048_576 },
+          });
+          await client.notify('session/update', {
+            sessionId: 'other',
+            update: { sessionUpdate: 'usage_update', used: 50, size: 100 },
+          });
+        }
         return { sessionId: 'agy-1', configOptions: options(), modes: modes(), models: LISTED };
       })
       .onRequest('session/load', async ({ params, client }) => {
@@ -214,10 +228,15 @@ class FakeAgy {
         }
         return {};
       })
-      .onRequest('session/set_config_option', ({ params }) => {
+      .onRequest('session/set_config_option', async ({ params, client }) => {
         record('session/set_config_option', params);
         if (params.configId === 'model') {
           this.model = String(params.value);
+          if (modelUsage)
+            await client.notify('session/update', {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'usage_update', ...modelUsage },
+            });
           if (!(LEVELS[this.model] ?? []).includes(this.effort)) this.effort = 'high';
         } else {
           this.effort = String(params.value);
@@ -375,6 +394,46 @@ function toolset(tools: string[] = ['panel_list']) {
 }
 
 describe('a session', () => {
+  it('emits a count received during a model switch after the choice at initialization and on a later switch', async () => {
+    modelUsage = { used: 0, size: 200_000 };
+    const { session, events } = await open((onEvent) =>
+      provider.resume(
+        {
+          cwd: '/work',
+          sessionId: 'agy-1',
+          model: 'claude-sonnet-4-6',
+        },
+        onEvent,
+      ),
+    );
+    const settingsAt = () =>
+      events.findLastIndex((event) => event.type === 'settings' && event.model !== undefined);
+    const contextAt = () => events.findLastIndex((event) => event.type === 'context');
+    expect(contextAt()).toBeGreaterThan(settingsAt());
+    expect(events[contextAt()]).toMatchObject(modelUsage);
+    modelUsage = { used: 1000, size: 1_048_576 };
+    await session.setModel(null);
+    expect(contextAt()).toBeGreaterThan(settingsAt());
+    expect(events[contextAt()]).toMatchObject(modelUsage);
+  });
+
+  it('keeps the first native window even before session/new replies, then follows the active session during the turn', async () => {
+    earlyUsage = true;
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    expect(events.filter((event) => event.type === 'context')).toEqual([
+      { type: 'context', used: 0, size: 1_048_576 },
+    ]);
+    await session.send('Check then report');
+    await fake().prompted();
+    await fake().update({ sessionUpdate: 'usage_update', used: 50, size: 100 }, 'other');
+    await fake().update({ sessionUpdate: 'usage_update', used: 10_075, size: 1_048_576 });
+    await until((seen) => seen.some((event) => event.type === 'context' && event.used === 10_075));
+    expect(events.filter((event) => event.type === 'context')).toHaveLength(2);
+    fake().endPrompt('end_turn');
+  });
+
   it('runs in a process of its own with the toolset over HTTP, at its level’s sandbox, and reports its settings and models', async () => {
     const { bound } = toolset();
     const { events } = await open((onEvent) =>

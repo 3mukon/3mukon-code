@@ -119,6 +119,7 @@
       "historyFailed": "无法读取会话的历史记录。",
       "activity": "活动",
       "context": "{{used}} / {{size}}（{{share}}）",
+      "contextCapacity": "上下文窗口：{{size}} 个令牌",
       "contextDetail": "上下文窗口已用 {{used}} / {{size}} 个令牌（{{share}}）",
       "contextTokens": "上下文已用 {{tokens}} 个令牌",
       "showPlain": "以纯文本显示",
@@ -180,7 +181,7 @@
         "message_send": "向收件箱发送了一条消息",
         "message_send_subject": "向收件箱发送了一条消息：{{subject}}",
         "message_read": "读取了一条消息",
-        "message_read_inbox": "查看了收件箱",
+        "message_read_inbox": "列出了收件箱消息",
         "panel_list": "列出了展示",
         "panel_present": "展示了一个结果",
         "panel_present_subject": "展示了 {{subject}}",
@@ -396,8 +397,8 @@
     },
     "inbox": {
       "queued": "等待送达代理",
-      "told": "已送达代理",
-      "read": "代理已读",
+      "told": "摘要已送达代理",
+      "read": "代理已打开正文",
       "notices": "来自其他会话的新消息",
       "from": "消息来自",
       "report": "应用报告子会话"

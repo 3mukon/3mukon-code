@@ -88,6 +88,45 @@ describe('the translation of Antigravity’s updates', () => {
     expect(other[0]).not.toHaveProperty('mcp');
   });
 
+  it('identifies an inbox listing and an opened body in live and replayed MCP dispatcher calls', () => {
+    const translator = new Translator('/work');
+    const call = {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'read',
+      kind: 'execute',
+      title: 'MCP Tool message_read',
+    } as const;
+    const target = { ServerName: '3mukon-code', ToolName: 'message_read' };
+    const open = {
+      ...call,
+      name: 'call_mcp_tool',
+      rawInput: { ...target, Arguments: { messageId: 'm1' } },
+    };
+    const started = translator.update({ ...open, status: 'in_progress' });
+    const ended = translator.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read',
+      status: 'completed',
+    });
+    const item = [...started, ...ended].reduce(applyEvent, initialSessionState()).timeline[0];
+    const body = { app: true, server: '3mukon-code', tool: 'message_read' };
+    expect(item).toMatchObject({ type: 'tool', mcp: body, status: 'completed' });
+    expect(item?.type === 'tool' && item.mcp?.action).toBeUndefined();
+    expect(
+      translator.update({
+        ...call,
+        status: 'completed',
+        rawInput: { ...target, Arguments: {} },
+      })[0],
+    ).toMatchObject({
+      mcp: { ...body, action: 'message_read_inbox' },
+    });
+    for (const rawInput of [{ ToolName: 'message_read' }, { ...target, ServerName: 'another' }]) {
+      expect(translator.update({ ...open, rawInput })[0]).not.toHaveProperty('mcp');
+    }
+    expect(translator.update({ ...open, ...{ name: 'run_command' } })[0]).not.toHaveProperty('mcp');
+  });
+
   it('reports a completed call’s diffs as file changes, and the files it names', () => {
     const translator = new Translator('/work');
     translator.update({

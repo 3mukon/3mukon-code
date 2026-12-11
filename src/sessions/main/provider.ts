@@ -327,13 +327,14 @@ export class Probes {
     args: string[],
     cwd: string,
     env?: NodeJS.ProcessEnv,
+    maxBuffer = 1024 * 1024,
   ): Promise<unknown> {
     const probe = await this.start(() => {
       const { promise: output, resolve } = Promise.withResolvers<string | null>();
       const child = execFile(
         file,
         args,
-        { cwd, env, timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
+        { cwd, env, timeout: 15_000, killSignal: 'SIGKILL', maxBuffer },
         (error, stdout) => {
           resolve(error === null ? stdout : null);
         },

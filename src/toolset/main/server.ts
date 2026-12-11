@@ -18,6 +18,7 @@ import type {
 } from '../../sessions/main/provider';
 import {
   INBOX_TEXT_HEAD,
+  bodyHint,
   inboxContext,
   senderWords,
   type InboxNotice,
@@ -492,6 +493,10 @@ function inboxBlock(notices: readonly InboxNotice[]): unknown {
 function inboxText(notices: readonly InboxNotice[]): string {
   return [
     INBOX_TEXT_HEAD,
-    ...notices.map((notice) => `- ${notice.id}: ${senderWords(notice)}: ${notice.summary}`),
+    ...notices.map((notice) =>
+      [`- ${notice.id}: ${senderWords(notice)}: ${notice.summary}`, bodyHint(notice)]
+        .filter(Boolean)
+        .join(' '),
+    ),
   ].join('\n');
 }

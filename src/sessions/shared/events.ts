@@ -158,6 +158,13 @@ export interface HistoryEntry {
   updatedAt: number;
 }
 
+export interface SessionContext {
+  used: number | null;
+  size: number | null;
+  // A startup catalog or pre-response estimate, superseded by a measured session window.
+  estimatedSize?: true;
+}
+
 export type SessionEvent =
   | { type: 'turn-started' }
   | { type: 'turn-ended'; outcome: 'completed' | 'interrupted' | 'failed'; error?: string }
@@ -215,8 +222,9 @@ export type SessionEvent =
   // The models the session can switch to.
   | { type: 'models'; models: ModelOption[] }
   // How many tokens of the model's context window the conversation takes, and the window's size when
-  // the provider says.
-  | { type: 'context'; used: number; size: number | null }
+  // the provider says. Occupancy-only updates omit size to keep the last window. A null count
+  // supplies only capacity, and an explicit null size means the window is unknown.
+  | ({ type: 'context'; size?: number | null; fallbackUsed?: true } & Omit<SessionContext, 'size'>)
   // A resumed session has replayed its past events; what follows is live.
   | { type: 'replay-finished' }
   // A session that is not running, as the host read it from its provider's history: its past events,

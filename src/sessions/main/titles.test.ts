@@ -1,6 +1,7 @@
+import { TITLE_LENGTH } from '../shared/sessions';
 import { describe, expect, it } from 'vitest';
 import { initialSessionState, type SessionState } from '../shared/session-state';
-import { cleanTitle, ranAWhile, TITLE_LENGTH, titlePrompt } from './titles';
+import { cleanTitle, ranAWhile, titlePrompt } from './titles';
 
 const conversation = (...messages: [role: 'user' | 'agent' | 'thinking', text: string][]) =>
   ({

@@ -147,6 +147,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 
 // A new message's notice, as the host gives it.
 const inboxNotice = {
+  bodyInfo: { bytes: 12, hasDetails: true },
   id: 'm1',
   from: 'child',
   fromTitle: 'Write the tests',
@@ -529,9 +530,97 @@ describe('a Claude Code session', () => {
     expect(events.some((event) => event.type === 'context')).toBe(false);
   });
 
+  it('updates context across model requests in one turn and excludes subagents and synthetic messages', async () => {
+    const { session, events } = await startSession();
+    await session.send('Check then report');
+    const response = (input: number) => ({
+      id: 'm1',
+      model: 'claude-opus-5',
+      content: [],
+      usage: {
+        input_tokens: input,
+        cache_read_input_tokens: 400,
+        cache_creation_input_tokens: 200,
+        output_tokens: 1,
+      },
+    });
+    const stream = (event: unknown, parent: string | null = null) => {
+      current().push({ type: 'stream_event', parent_tool_use_id: parent, event });
+    };
+    stream({ type: 'message_start', message: response(100) });
+    stream({ type: 'message_start', message: response(9999) }, 'subagent');
+    stream({ type: 'message_delta', usage: { output_tokens: 14 } });
+    stream({ type: 'message_stop' });
+    current().push({ type: 'assistant', parent_tool_use_id: null, message: response(100) });
+    stream({ type: 'message_delta', usage: { output_tokens: 222 } });
+    current().push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { ...response(9999), model: '<synthetic>' },
+    });
+    stream({ type: 'message_start', message: { ...response(210), id: 'm2' } });
+    await waitFor(() => events.some((event) => event.type === 'context' && event.used === 811));
+    expect(events.filter((event) => event.type === 'context').slice(1)).toEqual([
+      { type: 'context', used: 701 },
+      { type: 'context', used: 714 },
+      { type: 'context', used: 811 },
+    ]);
+  });
+
+  it('keeps a new selection’s capacity when a request overtakes the count and drops stale selections', async () => {
+    const { session, events } = await startSession();
+    const older = Promise.withResolvers<typeof fakes.usage>();
+    const newer = Promise.withResolvers<typeof fakes.usage>();
+    current().getContextUsage.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    await session.setModel('older');
+    await session.setModel('newer');
+    await session.send('Start immediately');
+    newer.resolve({ model: 'newer', totalTokens: 1200, maxTokens: 400_000 });
+    older.resolve({ model: 'older', totalTokens: 888, maxTokens: 123_000 });
+    await waitFor(() => events.some((event) => event.type === 'context' && event.size === 400_000));
+    expect(events.filter((event) => event.type === 'context').at(-1)).toEqual({
+      type: 'context',
+      used: null,
+      size: 400_000,
+      estimatedSize: true,
+      fallbackUsed: true,
+    });
+    expect(events.some((event) => event.type === 'context' && event.size === 123_000)).toBe(false);
+    await session.interrupt();
+    const beforeEnd = events.filter((event) => event.type === 'context').length;
+    current().push(result);
+    await waitFor(() => events.filter((event) => event.type === 'context').length > beforeEnd);
+    expect(events.filter((event) => event.type === 'context').at(-1)).toMatchObject({
+      estimatedSize: true,
+    });
+  });
+
+  it('discards a pending count from the old gateway and emits the new gateway before its estimated window', async () => {
+    const { session, events } = await startSession();
+    const pending = Promise.withResolvers<typeof fakes.usage>();
+    current().getContextUsage.mockReturnValueOnce(pending.promise);
+    await session.setModel('opus');
+    await session.setGateway('work');
+    pending.resolve({ model: 'older', totalTokens: 999, maxTokens: 100_000 });
+    await Promise.resolve();
+    const changed = events.findLastIndex(
+      (event) => event.type === 'settings' && event.gateway === 'work',
+    );
+    expect(changed).toBeGreaterThan(0);
+    expect(events.slice(changed).filter((event) => event.type === 'context')).toEqual([
+      { type: 'context', used: 1200, size: 200_000, estimatedSize: true, fallbackUsed: true },
+    ]);
+  });
+
   it('reports how much of the context the conversation takes, and the title Claude Code keeps', async () => {
     const { session, events } = await startSession();
-    expect(events).toContainEqual({ type: 'context', used: 1200, size: 200_000 });
+    expect(events).toContainEqual({
+      type: 'context',
+      used: 1200,
+      size: 200_000,
+      estimatedSize: true,
+      fallbackUsed: true,
+    });
     current().getContextUsage.mockResolvedValue({
       totalTokens: 4800,
       maxTokens: 200_000,

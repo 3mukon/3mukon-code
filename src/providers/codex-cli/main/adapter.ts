@@ -28,6 +28,8 @@ import { imageUrl } from '../../../sessions/shared/images';
 import type { AccountNews, AccountSource } from '../../../accounts/main/source';
 import type { ProviderInstall } from '../../../installs/main/install';
 import { isSignInError, readCodexAccount, resetCodexLimits, updatedWindows } from './account';
+import { effectiveWindow, modelWindows, positiveInteger, type ModelWindow } from './context';
+import type { ModelReroutedNotification } from './protocol/v2/ModelReroutedNotification';
 import {
   defaultGatewaysDir,
   gatewayLaunchArgs,
@@ -58,6 +60,7 @@ import type { ThreadResumeResponse } from './protocol/v2/ThreadResumeResponse';
 import type { ThreadSetNameParams } from './protocol/v2/ThreadSetNameParams';
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams';
 import type { ThreadStartResponse } from './protocol/v2/ThreadStartResponse';
+import type { ThreadTokenUsageUpdatedNotification } from './protocol/v2/ThreadTokenUsageUpdatedNotification';
 import type { ThreadTurnsListResponse } from './protocol/v2/ThreadTurnsListResponse';
 import type { TurnCompletedNotification } from './protocol/v2/TurnCompletedNotification';
 import type { ToolRequestUserInputParams } from './protocol/v2/ToolRequestUserInputParams';
@@ -194,6 +197,11 @@ export interface CodexProviderOptions {
 // Opens a connection to a new app-server and starts the protocol on it.
 type Connect = (cwd: string, handlers: RpcHandlers, launch?: Launch) => Promise<Rpc>;
 
+interface SessionRuntime {
+  connect: Connect;
+  readWindows(cwd: string): Promise<Map<string, ModelWindow>>;
+}
+
 // How the sessions take part in Codex's account (ADR-0017): those running on Codex's own sign-in lend
 // their app-servers to the account's calls, and pass on what Codex reports of the account.
 interface AccountLink {
@@ -214,14 +222,40 @@ export function createCodexProvider({
     if (install === undefined) throw new Error('This Codex has no binary of its own.');
     return install;
   };
-  // Starts app-servers from the binary, or the tests' fake ones.
-  const from = (binary: string): StartRpc =>
-    startRpc ?? ((cwd, handlers, launch) => CodexRpc.start(binary, cwd, handlers, launch));
+  // Starts app-servers from the binary.
+  const from =
+    (binary: string): StartRpc =>
+    (cwd, handlers, launch) =>
+      CodexRpc.start(binary, cwd, handlers, launch);
+  const initialized =
+    (start: StartRpc): Connect =>
+    (cwd, handlers, launch) =>
+      initialize(start(cwd, handlers, launch), clientVersion);
   // A session's app-servers all run the binary it started with, which a session downloads first where
   // the app has to run its own copy and has none of the pinned version (ADR-0039).
-  const sessionConnect = async (): Promise<Connect> => {
-    const start = startRpc ?? from((await installed().prepare()).path);
-    return (cwd, handlers, launch) => initialize(start(cwd, handlers, launch), clientVersion);
+  let cachedWindows:
+    { path: string; version: string; reading: Promise<Map<string, ModelWindow>> } | undefined;
+  const sessionRuntime = async (): Promise<SessionRuntime> => {
+    if (startRpc && !install)
+      return { connect: initialized(startRpc), readWindows: () => Promise.resolve(new Map()) };
+    const binary = await installed().prepare();
+    return {
+      connect: initialized(startRpc ?? from(binary.path)),
+      readWindows(cwd) {
+        if (cachedWindows?.path === binary.path && cachedWindows.version === binary.version)
+          return cachedWindows.reading;
+        // --bundled reads only this binary's catalog; thread reports take precedence.
+        const reading = probes
+          .readJson(binary.path, ['debug', 'models', '--bundled'], cwd, undefined, 8 * 1024 * 1024)
+          .then(modelWindows)
+          .catch(() => {
+            if (cachedWindows?.reading === reading) cachedWindows = undefined;
+            return new Map<string, ModelWindow>();
+          });
+        cachedWindows = { path: binary.path, version: binary.version, reading };
+        return reading;
+      },
+    };
   };
   // The probes' app-servers, each kept from the moment it starts, before Codex answers it, so that
   // closing ends one still starting.
@@ -271,7 +305,7 @@ export function createCodexProvider({
       const bound = options.toolset ?? toolset;
       if (!bound) throw new Error('A session needs its bound toolset.');
       const settings = sessionSettings(options, gatewaysDir);
-      return CodexSession.open(settings, null, await sessionConnect(), bound, link, onEvent);
+      return CodexSession.open(settings, null, await sessionRuntime(), bound, link, onEvent);
     },
     async resume(options, onEvent) {
       const bound = options.toolset ?? toolset;
@@ -280,7 +314,7 @@ export function createCodexProvider({
       return CodexSession.open(
         settings,
         options.sessionId,
-        await sessionConnect(),
+        await sessionRuntime(),
         bound,
         link,
         onEvent,
@@ -548,6 +582,7 @@ function gatewayDefaults({ model, effort }: GatewaySettings): Defaults {
 
 // What Codex's own configuration names: the defaults, and the level of the reasoning summaries.
 interface Configured extends Defaults {
+  contextWindow?: number | undefined;
   summary: ReasoningSummary | undefined;
 }
 
@@ -560,6 +595,7 @@ async function configuredDefaults(rpc: Rpc, cwd?: string): Promise<Configured> {
   try {
     const { config } = await rpc.request<ConfigReadResponse>('config/read', params);
     return {
+      contextWindow: positiveInteger(config.model_context_window),
       model: config.model ?? undefined,
       effort: config.model_reasoning_effort ?? undefined,
       summary: config.model_reasoning_summary ?? undefined,
@@ -702,6 +738,9 @@ class CodexSession implements ProviderSession {
   private defaults: Defaults = NO_DEFAULTS;
   // The model the native thread actually selected, which may differ from its catalog default.
   private effectiveModel: string | null = null;
+  private firstParty = false;
+  private windows = new Map<string, ModelWindow>();
+  private configuredWindow: number | undefined;
   // The policy Codex gave the thread for each level it started or resumed in, as Codex's own settings
   // shape it, such as the network access of its workspace-write.
   private readonly sandboxPolicies: Partial<Record<SandboxLevel, SandboxPolicy>> = {};
@@ -737,12 +776,12 @@ class CodexSession implements ProviderSession {
   static async open(
     settings: SessionSettings,
     resumeId: string | null,
-    connect: Connect,
+    runtime: SessionRuntime,
     toolset: Toolset,
     link: AccountLink,
     onEvent: SessionEventListener,
   ): Promise<CodexSession> {
-    const session = new CodexSession(settings, connect, toolset, link, onEvent);
+    const session = new CodexSession(settings, runtime, toolset, link, onEvent);
     let attached: Attached;
     try {
       attached = await session.attach(resumeId);
@@ -773,7 +812,7 @@ class CodexSession implements ProviderSession {
 
   private constructor(
     private readonly settings: SessionSettings,
-    private readonly connect: Connect,
+    private readonly runtime: SessionRuntime,
     private readonly toolset: Toolset,
     private readonly link: AccountLink,
     private readonly onEvent: SessionEventListener,
@@ -858,6 +897,7 @@ class CodexSession implements ProviderSession {
     this.settings.model = model;
     this.modelChanged = true;
     this.onEvent({ type: 'settings', model });
+    this.reportWindow(model ?? defaultModel(this.models, this.defaults));
     return Promise.resolve();
   }
 
@@ -934,12 +974,12 @@ class CodexSession implements ProviderSession {
     const transport = toolsetLaunch(this.toolset, this.access);
     const launch = { ...transport, args: [...transport.args, ...provider] };
     const generation = ++this.generations;
-    const rpc = await this.connect(cwd, this.handlers(generation), launch).catch(
-      (error: unknown) => {
+    const rpc = await this.runtime
+      .connect(cwd, this.handlers(generation), launch)
+      .catch((error: unknown) => {
         this.access?.close();
         throw new Error(toolsetErrorMessage(error, this.access));
-      },
-    );
+      });
     const params: Pick<
       ThreadResumeParams,
       | 'cwd'
@@ -990,6 +1030,7 @@ class CodexSession implements ProviderSession {
     this.generation = generation;
     this.threadId = response.thread.id;
     this.effectiveModel = response.model;
+    this.firstParty = response.modelProvider === 'openai' && this.settings.gateway === null;
     const granted = sandboxLevel(response.sandbox) ?? requested;
     this.sandboxPolicies[granted] = response.sandbox;
     if (this.settings.sandbox === requested) this.settings.sandbox = granted;
@@ -1023,12 +1064,32 @@ class CodexSession implements ProviderSession {
   // The models, the defaults that Codex's configuration names for the session's folder, under the
   // gateway's own, and the reasoning summaries the session's turns ask for.
   private async refreshModels(gateway: Defaults): Promise<void> {
-    this.models = await allModels(this.rpc);
-    const configured = await configuredDefaults(this.rpc, this.settings.cwd);
+    const [models, configured, windows] = await Promise.all([
+      allModels(this.rpc),
+      configuredDefaults(this.rpc, this.settings.cwd),
+      this.firstParty
+        ? this.runtime.readWindows(this.settings.cwd)
+        : Promise.resolve(new Map<string, ModelWindow>()),
+    ]);
+    this.models = models;
+    this.windows = windows;
+    this.configuredWindow = configured.contextWindow;
     this.defaults = overGateway(gateway, configured);
     this.summary = askedSummary(this.settings.gateway, configured);
     this.onEvent({ type: 'models', models: modelOptions(this.models, this.defaults) });
+    this.reportWindow(this.effectiveModel);
     this.reportAvailability();
+  }
+
+  private reportWindow(model: string | null | undefined): void {
+    const window = model ? this.windows.get(model) : undefined;
+    if (this.firstParty && window)
+      this.onEvent({
+        type: 'context',
+        used: null,
+        size: effectiveWindow(window, this.configuredWindow),
+        estimatedSize: true,
+      });
   }
 
   private reportAvailability(): void {
@@ -1126,6 +1187,21 @@ class CodexSession implements ProviderSession {
   }
 
   private notification(method: string, params: unknown): void {
+    if (
+      method === 'model/rerouted' &&
+      (params as ModelReroutedNotification).threadId !== this.threadId
+    )
+      return;
+    if (method === 'thread/tokenUsage/updated') {
+      const { threadId, turnId } = params as ThreadTokenUsageUpdatedNotification;
+      if (threadId !== this.threadId || (this.turnId !== null && turnId !== this.turnId)) return;
+      // A new selection takes effect on the next turn. Late usage of the old model still belongs to it.
+      if (
+        this.modelChanged &&
+        (this.settings.model ?? defaultModel(this.models, this.defaults)) !== this.effectiveModel
+      )
+        return;
+    }
     // The account's rate limits as they change during turns, on Codex's own sign-in; a gateway's
     // limits are not the account's.
     if (method === 'account/rateLimits/updated') {
@@ -1279,6 +1355,7 @@ class CodexSession implements ProviderSession {
       },
     };
     const params = this.turnParams(message);
+    const selected = this.settings.model;
     if (params.model && params.model !== this.effectiveModel)
       this.access?.availability?.({ tools: 'ready', images: 'unknown' });
     const started = this.rpc.request<TurnStartResponse>('turn/start', params);
@@ -1294,7 +1371,7 @@ class CodexSession implements ProviderSession {
       this.reportAvailability();
       this.turnId = turn.id;
       this.modeChanged = false;
-      this.modelChanged = false;
+      this.modelChanged = this.settings.model !== selected;
       this.effortChanged = false;
       this.sandboxChanged = false;
       this.summaryChanged = false;
@@ -1380,6 +1457,8 @@ class CodexSession implements ProviderSession {
       this.turnId = null;
     }
     this.onEvent(event);
+    if (event.type === 'settings' && typeof event.model === 'string')
+      this.reportWindow(event.model);
     // A gateway asked for during the turn takes over before the next turn.
     if (event.type === 'turn-ended' && this.pendingGateway !== undefined) {
       const gateway = this.pendingGateway;

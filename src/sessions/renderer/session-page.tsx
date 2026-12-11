@@ -1,3 +1,4 @@
+import type { SessionContext } from '../shared/events';
 import { startTransition, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SelectOption } from '../../ui/renderer/select';
@@ -549,6 +550,8 @@ export function SessionPage({
   ];
 
   const notice = accounts?.notice(provider) ?? null;
+  const context = state?.context;
+  const hasContext = context !== undefined && (context.used !== null || context.size !== null);
 
   return (
     <TimelineActionsContext value={actions}>
@@ -606,10 +609,8 @@ export function SessionPage({
             <div className="flex h-4 items-center gap-2">
               <div className="h-px min-w-0 flex-1 bg-line" />
               {notice}
-              {state?.context !== undefined && <ContextUsage {...state.context} />}
-              {(state?.context !== undefined || notice !== null) && (
-                <div className="h-px w-3 shrink-0 bg-line" />
-              )}
+              {hasContext && <ContextUsage {...context} />}
+              {(hasContext || notice !== null) && <div className="h-px w-3 shrink-0 bg-line" />}
             </div>
             {attachments.attached.length > 0 && (
               <Attachments attached={attachments.attached} onRemove={attachments.remove} />
@@ -685,7 +686,7 @@ function withDefault(options: SelectOption[], defaultLabel: string): SelectOptio
 // the composer: the tokens in use against the window's size, each in whole thousands, with their share
 // of it, such as 25k / 200k (12.5%), where the provider gives the size, and the tokens alone
 // otherwise; the tooltip says what they are, in exact numbers.
-function ContextUsage({ used, size }: { used: number; size: number | null }) {
+function ContextUsage({ used, size, estimatedSize }: SessionContext) {
   const { t, i18n } = useTranslation();
   const count = new Intl.NumberFormat(i18n.language);
   const thousands = (tokens: number) => `${count.format(Math.round(tokens / 1000))}k`;
@@ -694,19 +695,18 @@ function ContextUsage({ used, size }: { used: number; size: number | null }) {
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
   });
-  const share = size === null || size === 0 ? null : percent.format(used / size);
-  const label =
-    size === null || share === null
-      ? t('sessions.page.contextTokens', { tokens: thousands(used) })
-      : t('sessions.page.context', { used: thousands(used), size: thousands(size), share });
-  const detail =
-    size === null || share === null
-      ? t('sessions.page.contextTokens', { tokens: count.format(used) })
-      : t('sessions.page.contextDetail', {
-          used: count.format(used),
-          size: count.format(size),
-          share,
-        });
+  const values = (format: (tokens: number) => string, detailed: boolean) => {
+    const capacity = size === null ? '' : (estimatedSize ? '≈' : '') + format(size);
+    if (used === null) return t('sessions.page.contextCapacity', { size: capacity });
+    if (!size) return t('sessions.page.contextTokens', { tokens: format(used) });
+    return t(detailed ? 'sessions.page.contextDetail' : 'sessions.page.context', {
+      used: format(used),
+      size: capacity,
+      share: percent.format(used / size),
+    });
+  };
+  const label = values(thousands, false);
+  const detail = values((tokens) => count.format(tokens), true);
   return (
     <span title={detail} aria-label={detail} className="shrink-0 text-[11px] leading-4 text-faint">
       {label}

@@ -152,7 +152,7 @@ export class Translator {
       {
         type: 'tool',
         id,
-        ...(update.kind == null ? {} : { kind: update.kind }),
+        ...(mcp ? { kind: 'other' } : update.kind == null ? {} : { kind: update.kind }),
         ...(update.title == null || update.title === '' ? {} : { title: update.title }),
         ...(isToolSearch(toolNameOf(update)) ? { toolSearch: true as const } : {}),
         ...(status === undefined ? {} : { status }),
@@ -234,11 +234,23 @@ export function toolArguments(input: unknown): unknown {
   return Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'toolSummary'));
 }
 
-// A call of one of the app's own tools, which Antigravity names `mcp_3mukon-code_<tool>`; other MCP
-// servers' calls keep Antigravity's title, since a server's name and its tool's cannot be told apart
-// where either holds an underscore.
+// Antigravity's MCP dispatcher names its target in separate input fields. Direct tools use the
+// older qualified name. These fields select the activity's label and icon.
 function mcpOf(call: ToolCall | ToolCallUpdate): McpCall | undefined {
   const name = toolNameOf(call);
+  const input = record(call.rawInput);
+  if (
+    input?.ServerName === TOOLSET_NAME &&
+    typeof input.ToolName === 'string' &&
+    input.ToolName !== ''
+  ) {
+    const dispatched =
+      name === 'call_mcp_tool' ||
+      (name === undefined && call.title === `MCP Tool ${input.ToolName}`);
+    if (dispatched && (input.Arguments == null || record(input.Arguments))) {
+      return mcpCall(TOOLSET_NAME, input.ToolName, input.Arguments);
+    }
+  }
   const prefix = `mcp_${TOOLSET_NAME}_`;
   if (name === undefined || !name.startsWith(prefix) || name.length === prefix.length) {
     return undefined;

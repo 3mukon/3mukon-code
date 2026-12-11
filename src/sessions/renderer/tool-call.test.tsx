@@ -187,7 +187,7 @@ describe('ToolCall’s MCP calls', () => {
         })}
       />,
     );
-    expect(line()).toBe('Read the inbox');
+    expect(line()).toBe('Listed the inbox');
     rerender(
       <ToolCall
         item={tool({

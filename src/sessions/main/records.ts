@@ -1,3 +1,4 @@
+import type { SessionContext } from '../shared/events';
 import ElectronStore from 'electron-store';
 import { z } from 'zod';
 import type { ProviderId } from '../shared/events';
@@ -33,12 +34,16 @@ export interface SessionRecord extends SessionSettings {
   archived?: true;
   // How much of the model's context window the conversation took when the provider last said, which a
   // later run shows until the session runs again.
-  context?: { used: number; size: number | null };
+  context?: SessionContext;
 }
 
 // A context that is not of this shape is left out, rather than the session with it.
 const storedContext = z
-  .object({ used: z.number().nonnegative(), size: z.number().positive().nullable() })
+  .object({
+    used: z.number().nonnegative().nullable(),
+    size: z.number().positive().nullable(),
+    estimatedSize: z.literal(true).optional(),
+  })
   .optional()
   .catch(undefined);
 
@@ -92,7 +97,15 @@ export function recordStorage(folder: string): RecordStorage {
             ...(providerTitle === undefined ? {} : { providerTitle }),
             ...(parent === undefined ? {} : { parent }),
             ...(archived === undefined ? {} : { archived }),
-            ...(context === undefined ? {} : { context }),
+            ...(context === undefined
+              ? {}
+              : {
+                  context: {
+                    used: context.used,
+                    size: context.size,
+                    ...(context.estimatedSize ? { estimatedSize: true as const } : {}),
+                  },
+                }),
           },
         ];
       });

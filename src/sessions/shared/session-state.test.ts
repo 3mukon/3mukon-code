@@ -49,6 +49,65 @@ describe('applyEvent', () => {
     ).toEqual({ used: 4800, size: null });
   });
 
+  it('keeps a measured window through startup estimates and count-only events until the selection changes', () => {
+    const estimated = {
+      type: 'context',
+      used: null,
+      size: 1_000_000,
+      estimatedSize: true,
+    } as const;
+    const initial = fold([{ type: 'settings', model: 'one', gateway: null }, estimated]);
+    expect(initial.context).toEqual({ used: null, size: 1_000_000, estimatedSize: true });
+    const running = applyEvent(initial, { type: 'context', used: 12_000 });
+    expect(running.context).toEqual({ used: 12_000, size: 1_000_000, estimatedSize: true });
+    const resumed = fold(
+      [
+        { type: 'context', used: 27_000, size: 400_000 },
+        { type: 'resumed' },
+        { type: 'settings', model: 'one', gateway: null },
+        { ...estimated, used: 3500, fallbackUsed: true },
+      ],
+      running,
+    );
+    expect(resumed.context).toEqual({ used: 27_000, size: 400_000 });
+    for (const selection of [{ model: 'two' }, { gateway: 'another' }]) {
+      expect(fold([{ type: 'settings', ...selection }, estimated], resumed).context).toEqual(
+        initial.context,
+      );
+    }
+    expect(applyEvent(resumed, { type: 'context', used: 9000 }).context).toEqual({
+      used: 9000,
+      size: 400_000,
+    });
+  });
+
+  it('keeps occupancy when Default resolves to the same model and accepts fresh counts with a catalog window', () => {
+    const measured = { used: 1431, size: 250_000 };
+    const stored = fold([
+      { type: 'settings', model: null },
+      { type: 'context', ...measured },
+    ]);
+    const resolved = applyEvent(stored, { type: 'settings', model: 'default-id' });
+    expect(resolved.context).toEqual(measured);
+    const withCatalog = fold(
+      [
+        {
+          type: 'models',
+          models: [{ id: 'default-id', label: 'Default', efforts: [], default: true }],
+        },
+        { type: 'settings', model: null },
+        { type: 'settings', model: 'default-id', effort: 'low' },
+        { type: 'context', used: 1800, size: 256_000, estimatedSize: true },
+      ],
+      resolved,
+    );
+    expect(withCatalog.context).toEqual({ used: 1800, size: 250_000 });
+    expect(applyEvent(withCatalog, { type: 'settings', model: 'different' }).context).toEqual({
+      used: null,
+      size: null,
+    });
+  });
+
   it('assembles a streamed message, and a full message replaces it', () => {
     const streamed = fold([
       { type: 'message-delta', id: 'm1', role: 'agent', text: 'Refactor' },

@@ -1,7 +1,5 @@
+import { TITLE_LENGTH } from '../shared/sessions';
 import type { SessionState } from '../shared/session-state';
-
-// What a session's title is held to (ADR-0035): one line of at most this many characters.
-export const TITLE_LENGTH = 60;
 
 // How many times the host asks for a session's title at most, a failure being tried again at the
 // end of the next turn.

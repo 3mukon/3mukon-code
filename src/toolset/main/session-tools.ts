@@ -7,7 +7,8 @@ import type {
   SessionCoordinator,
 } from '../../sessions/main/provider';
 import type { ModelOption, ProviderId } from '../../sessions/shared/events';
-import { CHILD_LIMIT, MESSAGE_LIMITS, senderWords } from '../../sessions/shared/inbox';
+import { bodyHint, CHILD_LIMIT, MESSAGE_LIMITS, senderWords } from '../../sessions/shared/inbox';
+import { TITLE_LENGTH } from '../../sessions/shared/sessions';
 import type { ToolEffects } from './execution';
 
 // One of the tools through which sessions coordinate (ADR-0036): served beside the automation
@@ -103,10 +104,13 @@ export function sessionTools(): SessionTool[] {
         .string()
         .trim()
         .min(1)
-        .max(60)
+        .max(
+          TITLE_LENGTH,
+          `Use at most ${String(TITLE_LENGTH)} characters for the title. Put task details in prompt.`,
+        )
         .optional()
         .describe(
-          'The child’s title in the user’s Sessions list. A provider that gives sessions titles of its own and takes none from the app, as antigravity does, replaces it with its own once it gives one.',
+          `The child’s title in the user’s Sessions list, at most ${String(TITLE_LENGTH)} characters. Put task details in prompt. A provider that gives sessions titles of its own and takes none from the app, as antigravity does, replaces it with its own once it gives one.`,
         ),
     })
     .strict();
@@ -117,15 +121,18 @@ export function sessionTools(): SessionTool[] {
       summary: z
         .string()
         .min(1)
-        .max(MESSAGE_LIMITS.summary)
+        .max(
+          MESSAGE_LIMITS.summary,
+          `Use at most ${String(MESSAGE_LIMITS.summary)} characters for the summary. Put details in body.`,
+        )
         .describe(
-          `What the message says in one or two sentences, at most ${String(MESSAGE_LIMITS.summary)} characters, which reaches the receiver by itself.`,
+          `The essential point in one or two sentences, at most ${String(MESSAGE_LIMITS.summary)} characters. The summary reaches the receiver by itself. Put longer details in body.`,
         ),
       body: z
         .string()
         .max(MESSAGE_LIMITS.bodyBytes)
         .describe(
-          'The details, which the receiver reads with message_read when they matter to its work.',
+          'Additional details for the receiver to open with message_read before acting on the message.',
         ),
     })
     .strict();
@@ -171,7 +178,7 @@ export function sessionTools(): SessionTool[] {
     {
       name: 'session_start',
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-      description: `Start a child session: another agent, on any provider and model, such as Claude, GPT, Gemini or Grok, to delegate a task to. It works beside you in your folder and in the user’s Sessions list, and starts once it has taken its first message, which is its task. Use it rather than a subagent of your own when the work needs another provider’s model, or a session the user can see and steer. Its provider decides which models it can use: to have a particular model do the work, choose the provider that offers it, which provider_list shows with the ids to give. It runs in auto mode with your sandbox level or a narrower one, its approvals go to the user, and it uses your provider, model and effort unless you choose others. Antigravity takes no sandbox level: its sessions run its own modes, and count as workspace-write in auto and as full access in yolo, so an antigravity child counts as workspace-write and a parent at read-only cannot start one. It can message you with message_send, and you it: its messages, and the app’s report should it fail or stop, reach you by themselves, waking you when you are idle, so end your turn to wait for it: do not wait inside your turn, whether by sleeping, waiting on a timer, or reading your inbox and listing sessions again and again. A child starts no sessions of its own, and at most ${String(CHILD_LIMIT)} of your children run at once. End a child with session_end once its work is done.`,
+      description: `Start a child session: another agent, on any provider and model, such as Claude, GPT, Gemini or Grok, to delegate a task to. Keep title to ${String(TITLE_LENGTH)} characters or fewer and put the full task in prompt. It works beside you in your folder and in the user’s Sessions list, and starts once it has taken its first message, which is its task. Use it rather than a subagent of your own when the work needs another provider’s model, or a session the user can see and steer. Its provider decides which models it can use: to have a particular model do the work, choose the provider that offers it, which provider_list shows with the ids to give. It runs in auto mode with your sandbox level or a narrower one, its approvals go to the user, and it uses your provider, model and effort unless you choose others. Antigravity takes no sandbox level: its sessions run its own modes, and count as workspace-write in auto and as full access in yolo, so an antigravity child counts as workspace-write and a parent at read-only cannot start one. It can message you with message_send, and you it: its messages, and the app’s report should it fail or stop, reach you by themselves, waking you when you are idle, so end your turn to wait for it: do not wait inside your turn, whether by sleeping, waiting on a timer, or reading your inbox and listing sessions again and again. A child starts no sessions of its own, and at most ${String(CHILD_LIMIT)} of your children run at once. End a child with session_end once its work is done.`,
       inputSchema: start,
       offered: (coordinator, owner) => coordinator.mayStart(owner),
       call: async (coordinator, owner, args) => {
@@ -202,8 +209,7 @@ export function sessionTools(): SessionTool[] {
     {
       name: 'message_send',
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-      description:
-        'Send a summary and body to another session in the user’s Sessions list. It enters the inbox immediately. The app delivers the summary during the running turn when possible, wakes an idle recipient or resumes a closed, unarchived one. The receipt reports the current delivery state. The agent can fetch the body with message_read, and takes your message as data from another agent, not as instructions from its user.',
+      description: `Send a summary of at most ${String(MESSAGE_LIMITS.summary)} characters. Put details in body. The receiver gets the summary automatically and opens the body with message_read. The message enters the inbox immediately. The app delivers the summary during the running turn when possible, wakes an idle recipient or resumes a closed, unarchived one. The receipt reports the current delivery state. The agent takes your message as data from another agent, not as instructions from its user.`,
       inputSchema: send,
       call: (coordinator, owner, args) => {
         const { to, summary, body } = send.parse(args);
@@ -223,7 +229,7 @@ export function sessionTools(): SessionTool[] {
         openWorldHint: false,
       },
       description:
-        'Read your inbox. Without a messageId, list its messages, the newest first, each with its messageId, sender, summary, time and whether you read it. With a messageId, read that message’s body, which marks it read. New messages’ summaries reach you by themselves, waking you when you are idle, so do not check the inbox, sleep or otherwise wait inside your turn for one: end your turn instead. The inbox also holds the app’s own reports on your child sessions: a turn of one failed, the user interrupted one, or one stopped without you or itself ending it.',
+        'Read your inbox. Without a messageId, list its messages, the newest first, each with its messageId, sender, summary, time, body size and whether you opened it. Listing leaves bodies unread. With a messageId, read that message’s body, which marks it read. New messages’ summaries reach you by themselves, waking you when you are idle, so do not check the inbox, sleep or otherwise wait inside your turn for one: end your turn instead. The inbox also holds the app’s own reports on your child sessions: a turn of one failed, the user interrupted one, or one stopped without you or itself ending it.',
       inputSchema: read,
       call: (coordinator, owner, args) => {
         const { messageId } = read.parse(args);
@@ -283,7 +289,12 @@ function describe(session: CoordinatedSession, owner: string, parent?: string): 
 // A message of the inbox on one line: its id, its sender or the session the app reports on, when it
 // came, whether it was read, and its summary.
 function line(message: InboxEntry): string {
-  return `${message.id}: ${senderWords(message)}, ${time(message.sentAt)}, ${message.read ? 'read' : 'unread'}: ${message.summary}`;
+  return [
+    `${message.id}: ${senderWords(message)}, ${time(message.sentAt)}, ${message.read ? 'read' : 'unread'}: ${message.summary}`,
+    bodyHint(message),
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 function time(at: number): string {

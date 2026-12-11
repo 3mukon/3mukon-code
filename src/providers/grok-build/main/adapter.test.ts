@@ -98,6 +98,7 @@ function permission(command: string): RequestPermissionRequest {
 
 // What the fake Grok does; a test can change it.
 let replay: SessionUpdate[];
+let earlyCount: number | undefined;
 let failNew: string | undefined;
 // An interjection Grok refuses.
 let failInterject: string | undefined;
@@ -608,6 +609,7 @@ it('reports unsupported HTTP without disabling ordinary chat', async () => {
 
 beforeEach(() => {
   replay = [];
+  earlyCount = undefined;
   failNew = undefined;
   failInterject = undefined;
   failResumeAt = undefined;
@@ -668,9 +670,15 @@ class FakeGrok {
           _meta: { modelState: MODEL_STATE },
         };
       })
-      .onRequest('session/new', ({ params }) => {
+      .onRequest('session/new', async ({ params, client }) => {
         record('session/new', params);
         if (failNew !== undefined) throw new RequestError(-32000, failNew);
+        if (earlyCount !== undefined)
+          await client.notify('session/update', {
+            sessionId: 'grok-1',
+            update: { sessionUpdate: 'session_info_update' },
+            _meta: { totalTokens: earlyCount },
+          });
         return { sessionId: 'grok-1', configOptions: options() };
       })
       .onRequest('session/load', async ({ params, client }) => {
@@ -799,8 +807,12 @@ class FakeGrok {
     return this.calls.filter((call) => call.method === method).map((call) => call.params);
   }
 
-  async update(update: SessionUpdate, sessionId = 'grok-1'): Promise<void> {
-    await this.connection.client.notify('session/update', { sessionId, update });
+  async update(update: SessionUpdate, sessionId = 'grok-1', _meta?: Params): Promise<void> {
+    await this.connection.client.notify('session/update', {
+      sessionId,
+      update,
+      ...(_meta ? { _meta } : {}),
+    });
   }
 
   // Resolves once a prompt has reached the fake and waits for its end.
@@ -905,6 +917,62 @@ function last<Type extends SessionEvent['type']>(
 }
 
 describe('starting a session', () => {
+  it('uses the selected model’s window and current notification counts through a tool turn', async () => {
+    earlyCount = 1200;
+    listedModels = {
+      ...MODEL_STATE,
+      availableModels: MODEL_STATE.availableModels.map((model) => ({
+        ...model,
+        _meta: {
+          ...model._meta,
+          totalContextTokens: model.modelId === 'grok-default' ? 256_000 : 64_000,
+        },
+      })),
+    };
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    expect(last(events, 'context')).toEqual({
+      type: 'context',
+      used: 1200,
+      size: 256_000,
+      estimatedSize: true,
+    });
+    await session.send('Check then report');
+    await fake().prompted();
+    const chunk = {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Checking' },
+    } as const;
+    await fake().update(chunk, 'other', { totalTokens: 8000 });
+    await fake().update(chunk, 'grok-1', { totalTokens: 1300 });
+    await fake().update({ sessionUpdate: 'usage_update', used: 1420, size: 250_000 });
+    await fake().update(chunk, 'grok-1', { totalTokens: 1431 });
+    await fake().update(chunk, 'grok-1', { totalTokens: 1431 });
+    fake().endPrompt('end_turn', { usage: { totalTokens: 20_000 } });
+    await until(has('turn-ended'));
+    expect(events.filter((event) => event.type === 'context').slice(1)).toEqual([
+      { type: 'context', used: 1300, size: 256_000, estimatedSize: true },
+      { type: 'context', used: 1420, size: 250_000 },
+      { type: 'context', used: 1431, size: 250_000 },
+    ]);
+    await fake().update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions('grok-small', 'low'),
+    });
+    await until((seen) => last(seen, 'context')?.size === 64_000);
+    expect(last(events, 'context')?.used).toBeNull();
+    const before = events.length;
+    await session.setModel('grok-custom');
+    await session.setModel('grok-small');
+    expect(events.slice(before).at(-1)).toMatchObject({
+      type: 'context',
+      used: null,
+      size: 64_000,
+      estimatedSize: true,
+    });
+  });
+
   it('runs Grok at the level’s profile, with the question tool on, and reports the session’s settings', async () => {
     const { session, events } = await open((onEvent) =>
       provider.start(
@@ -1563,6 +1631,29 @@ describe('switching', () => {
 });
 
 describe('resuming and history', () => {
+  it('does not publish the last replayed occupancy as a live count until a new request starts', async () => {
+    replay = [{ sessionUpdate: 'usage_update', used: 17_035, size: 256_000 }];
+    const { session, events, until } = await open((onEvent) =>
+      provider.resume({ cwd: '/work', sessionId: 'grok-1' }, onEvent),
+    );
+    const marker = events.findIndex((event) => event.type === 'replay-finished');
+    const echo = { sessionUpdate: 'session_info_update', title: 'Restored' } as const;
+    await fake().update(echo, 'grok-1', { totalTokens: 17_035 });
+    await until((seen) =>
+      seen.some((event) => event.type === 'title' && event.title === 'Restored'),
+    );
+    expect(
+      events.slice(marker + 1).filter((event) => event.type === 'context' && event.used !== null),
+    ).toEqual([]);
+    await session.send('Continue');
+    await fake().prompted();
+    await fake().update(echo, 'grok-1', { totalTokens: 17_035 });
+    await until((seen) =>
+      seen.slice(marker + 1).some((event) => event.type === 'context' && event.used === 17_035),
+    );
+    fake().endPrompt('end_turn');
+  });
+
   it('loads the session, replays its history and then reports replay-finished', async () => {
     replay = [
       { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Earlier' } },

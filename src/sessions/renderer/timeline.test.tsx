@@ -271,12 +271,16 @@ describe('Timeline', () => {
         .map((row) => row.textContent),
     ).toEqual([
       'Message from Write the tests: Tests pass Waiting to reach the agent',
-      'Message from Review: Two findings Delivered to the agent',
-      'Message from Review: Details inside Read by the agent',
+      'Message from Review: Two findings Summary delivered to the agent',
+      'Message from Review: Details inside Message body opened by the agent',
     ]);
     expect(
       Array.from(notices.querySelectorAll('.sr-only'), (words) => words.textContent.trim()),
-    ).toEqual(['Waiting to reach the agent', 'Delivered to the agent', 'Read by the agent']);
+    ).toEqual([
+      'Waiting to reach the agent',
+      'Summary delivered to the agent',
+      'Message body opened by the agent',
+    ]);
     // Its icon shows it: in the colour of what waits, then at rest, and opened once read.
     const icons = Array.from(notices.querySelectorAll('li > span[title]'), (sign) => ({
       title: sign.getAttribute('title'),
@@ -284,8 +288,8 @@ describe('Timeline', () => {
     }));
     expect(icons.map(({ title }) => title)).toEqual([
       'Waiting to reach the agent',
-      'Delivered to the agent',
-      'Read by the agent',
+      'Summary delivered to the agent',
+      'Message body opened by the agent',
     ]);
     expect(icons[0]?.icon).toMatch(/lucide-inbox .*text-wait/);
     expect(icons[1]?.icon).toContain('lucide-inbox');
@@ -329,7 +333,7 @@ describe('Timeline', () => {
       });
       rerender(<Timeline state={state} agent="Agent" />);
       expect(screen.getByRole('listitem')).toBe(item);
-      expect(item.textContent).toContain('Delivered to the agent');
+      expect(item.textContent).toContain('Summary delivered to the agent');
       expect(
         item.compareDocumentPosition(screen.getByText('Continued reply')) &
           Node.DOCUMENT_POSITION_FOLLOWING,
@@ -361,7 +365,7 @@ describe('Timeline', () => {
     const { rerender } = render(<Timeline state={state} agent="Claude Code" />);
     const notices = screen.getByRole('list', { name: 'New messages from other sessions' });
     expect(notices.textContent).toBe(
-      'The app’s report on Review: A turn of your child session “Review” ended in an error. Delivered to the agent',
+      'The app’s report on Review: A turn of your child session “Review” ended in an error. Summary delivered to the agent',
     );
     // An icon of what it reports, in the colour of a failed call, which shows in the colour of what
     // waits until the agent has been told of it.

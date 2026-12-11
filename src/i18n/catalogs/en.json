@@ -121,6 +121,7 @@
       "historyFailed": "The session’s history couldn’t be read.",
       "activity": "Activity",
       "context": "{{used}} / {{size}} ({{share}})",
+      "contextCapacity": "Context window: {{size}} tokens",
       "contextDetail": "{{used}} of {{size}} tokens of the context window in use ({{share}})",
       "contextTokens": "{{tokens}} tokens of context",
       "showPlain": "Show as plain text",
@@ -185,7 +186,7 @@
         "message_send": "Sent a message to an inbox",
         "message_send_subject": "Sent a message to an inbox: {{subject}}",
         "message_read": "Read a message",
-        "message_read_inbox": "Read the inbox",
+        "message_read_inbox": "Listed the inbox",
         "panel_list": "Listed the presentations",
         "panel_present": "Presented a result",
         "panel_present_subject": "Presented {{subject}}",
@@ -402,8 +403,8 @@
     },
     "inbox": {
       "queued": "Waiting to reach the agent",
-      "told": "Delivered to the agent",
-      "read": "Read by the agent",
+      "told": "Summary delivered to the agent",
+      "read": "Message body opened by the agent",
       "notices": "New messages from other sessions",
       "from": "Message from",
       "report": "The app’s report on"

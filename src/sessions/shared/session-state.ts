@@ -11,6 +11,7 @@ import type {
   ReasoningEffort,
   SandboxLevel,
   SessionEvent,
+  SessionContext,
   Task,
   ToolKind,
   ToolStatus,
@@ -99,7 +100,7 @@ export interface SessionState {
   // The models the session can switch to, once the provider has listed them.
   models?: ModelOption[];
   // How much of the model's context window the conversation takes, once the provider has said.
-  context?: { used: number; size: number | null };
+  context?: SessionContext;
   // The provider retries a request to the model that failed, until the agent goes on, with output, an
   // approval or a question, or the turn or the session ends.
   retrying?: Retrying;
@@ -269,18 +270,45 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
       return { ...state, title: event.title };
     case 'mode':
       return { ...state, mode: event.mode };
-    case 'settings':
+    case 'settings': {
+      const defaultModel = state.models?.find((model) => model.default)?.id;
+      const priorModel = state.model ?? defaultModel;
+      const nextModel = event.model ?? defaultModel;
+      const changed =
+        (event.model !== undefined &&
+          priorModel !== undefined &&
+          nextModel !== undefined &&
+          priorModel !== nextModel) ||
+        (event.gateway !== undefined &&
+          state.gateway !== undefined &&
+          event.gateway !== state.gateway);
       return {
         ...state,
+        ...(changed && state.context ? { context: { used: null, size: null } } : {}),
         ...(event.gateway === undefined ? {} : { gateway: event.gateway }),
         ...(event.model === undefined ? {} : { model: event.model }),
         ...(event.effort === undefined ? {} : { effort: event.effort }),
         ...(event.sandbox === undefined ? {} : { sandbox: event.sandbox }),
       };
+    }
     case 'models':
       return { ...state, models: event.models };
-    case 'context':
-      return { ...state, context: { used: event.used, size: event.size } };
+    case 'context': {
+      const previous = state.context;
+      // Counts and windows have independent sources: a fresh count may come with a catalog window.
+      const keepWindow =
+        event.size === undefined ||
+        (event.estimatedSize && previous?.size != null && !previous.estimatedSize);
+      const estimated = keepWindow ? previous?.estimatedSize : event.estimatedSize;
+      const context: SessionContext = {
+        used: event.fallbackUsed
+          ? (previous?.used ?? event.used)
+          : (event.used ?? previous?.used ?? null),
+        size: (keepWindow ? previous?.size : event.size) ?? null,
+        ...(estimated ? { estimatedSize: true } : {}),
+      };
+      return { ...state, context };
+    }
     case 'replay-finished':
       return { ...state, loadingHistory: false };
     case 'history': {

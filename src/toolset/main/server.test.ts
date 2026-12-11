@@ -559,6 +559,28 @@ describe('the session tools', () => {
     });
   });
 
+  it('publishes the title and summary limits and validates both boundaries', async () => {
+    const { client } = await session('lead', coordinator());
+    const { tools } = await client.listTools();
+    for (const [name, field, limit, args] of [
+      ['session_start', 'title', 60, { prompt: 'Check the tests' }],
+      ['message_send', 'summary', 300, { to: 'helper', body: 'Details' }],
+    ] as const) {
+      const tool = tools.find((t) => t.name === name);
+      expect(tool?.description).toContain(String(limit));
+      const schema = tool?.inputSchema.properties?.[field] as
+        { maxLength?: number; description?: string } | undefined;
+      expect(schema?.maxLength).toBe(limit);
+      expect(schema?.description).toContain(String(limit));
+      const call = (length: number) =>
+        client.callTool({ name, arguments: { ...args, [field]: 'x'.repeat(length) } });
+      expect((await call(limit)).isError).not.toBe(true);
+      const refused = await call(limit + 1);
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain(field === 'title' ? 'prompt' : 'body');
+    }
+  });
+
   it('tells a sending agent that its message reaches the other as data from another agent, not as its user’s instructions', async () => {
     const { client } = await session('lead', coordinator());
     const send = (await client.listTools()).tools.find((tool) => tool.name === 'message_send');
@@ -649,10 +671,18 @@ describe('the session tools', () => {
       report: 'failed' as const,
     };
     const base = coordinator();
-    const sessions = { ...base, inbox: () => [{ ...report, read: false }] };
+    const sessions = {
+      ...base,
+      inbox: () => [
+        { ...report, read: false, bodyInfo: { bytes: 12, hasDetails: true } },
+        { ...report, id: 'r2', read: true, bodyInfo: { bytes: 0, hasDetails: false } },
+      ],
+    };
     const { client } = await session('lead', sessions);
     sessions.untold.push(report);
     const listed = text(await client.callTool({ name: 'message_read', arguments: {} }));
+    expect(listed).toContain('Body has additional details (12 UTF-8 bytes)');
+    expect(listed).toContain('No additional details in body (0 UTF-8 bytes)');
     expect(listed).toContain(
       'r1: the app’s report on your child Helper (helper), 1970-01-01T00:00:00.000Z, unread: A turn of your child session “Helper” ended in an error.',
     );
@@ -669,13 +699,18 @@ describe('the session tools', () => {
       from: 'helper',
       fromTitle: 'Helper',
       summary: 'Tests written',
+      bodyInfo: { bytes: 23, hasDetails: true },
       sentAt: 0,
     });
     const first = await client.callTool({ name: 'message_read', arguments: {} });
     expect(text(first)).toContain('Your inbox is empty.');
     expect(text(first)).toContain('- n1: from Helper (helper): Tests written');
+    expect(text(first)).toContain('Body has additional details (23 UTF-8 bytes)');
     expect(first.structuredContent).toMatchObject({
-      inbox: { source: '3mukon-code:inbox', messages: [{ id: 'n1' }] },
+      inbox: {
+        source: '3mukon-code:inbox',
+        messages: [{ id: 'n1', bodyInfo: { bytes: 23, hasDetails: true } }],
+      },
     });
     const second = await client.callTool({ name: 'message_read', arguments: {} });
     expect(text(second)).toBe('Your inbox is empty.');

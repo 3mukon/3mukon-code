@@ -103,7 +103,9 @@ export class Translator {
           {
             type: 'context',
             used: tokenUsage.last.totalTokens,
-            size: tokenUsage.modelContextWindow,
+            ...(tokenUsage.modelContextWindow === null
+              ? {}
+              : { size: tokenUsage.modelContextWindow }),
           },
         ];
       }

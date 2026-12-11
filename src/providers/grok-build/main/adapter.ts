@@ -509,6 +509,7 @@ function withinTime<Value>(promise: Promise<Value>, ms: number, message: string)
 
 // The models the account can choose and their defaults, which Grok lists as it starts.
 interface Catalog {
+  windows: Map<string, number>;
   models: ModelOption[];
   defaultModel: string | undefined;
   defaultEfforts: Map<string, ReasoningEffort>;
@@ -553,11 +554,15 @@ async function listedModelState(connection: ClientConnection): Promise<unknown> 
 function catalogOf(modelState: unknown): Catalog {
   const state = record(modelState);
   const models: ModelOption[] = [];
+  const windows = new Map<string, number>();
   const defaultEfforts = new Map<string, ReasoningEffort>();
   for (const entry of Array.isArray(state?.availableModels) ? state.availableModels : []) {
     const model = record(entry);
     const id = text(model?.modelId);
     if (model === undefined || id === undefined) continue;
+    const window = record(model._meta)?.totalContextTokens;
+    if (typeof window === 'number' && Number.isSafeInteger(window) && window > 0)
+      windows.set(id, window);
     const efforts = effortsOf(model);
     const preset = efforts.find((effort) => effort.default === true);
     const defaultEffort = text(preset?.value) ?? text(preset?.id);
@@ -583,7 +588,7 @@ function catalogOf(modelState: unknown): Catalog {
       ...(defaultEffort === undefined ? {} : { defaultEffort }),
     };
   });
-  return { models: marked, defaultModel, defaultEfforts };
+  return { models: marked, defaultModel, defaultEfforts, windows };
 }
 
 // A model's effort levels, which Grok lists in the model's metadata.
@@ -678,7 +683,25 @@ interface Attached {
   generation: number;
   sessionId: string;
   configOptions: SessionConfigOption[];
+  models: unknown;
   mcpServers: NewSessionRequest['mcpServers'];
+}
+
+// ACP may deliver a reading before session/new returns its id.
+function usageOf({
+  update,
+  _meta,
+}: SessionNotification): { used: number; size?: number } | undefined {
+  if (update.sessionUpdate === 'usage_update') {
+    return Number.isSafeInteger(update.used) && update.used >= 0
+      ? {
+          used: update.used,
+          ...(Number.isSafeInteger(update.size) && update.size > 0 ? { size: update.size } : {}),
+        }
+      : undefined;
+  }
+  const used = _meta?.totalTokens;
+  return typeof used === 'number' && Number.isSafeInteger(used) && used >= 0 ? { used } : undefined;
 }
 
 type Pending =
@@ -763,14 +786,27 @@ class GrokSession implements ProviderSession {
   // number 1, so 0 stands for none, as while the process is being replaced.
   private generation = 0;
   private generations = 0;
-  private catalog: Catalog = { models: [], defaultModel: undefined, defaultEfforts: new Map() };
+  private catalog: Catalog = {
+    windows: new Map(),
+    models: [],
+    defaultModel: undefined,
+    defaultEfforts: new Map(),
+  };
   private configOptions: SessionConfigOption[] = [];
+  private lastContext:
+    | { used: number | null; size: number | null; nativeSize: boolean; model: string | undefined }
+    | undefined;
+  private readonly earlyUsage = new Map<string, { used: number; size?: number }>();
+  private starting = true;
+
   // The MCP servers the current process was given for the session, which a resume there gives again.
   private mcpServers: NewSessionRequest['mcpServers'] = [];
   private readonly pending = new Map<string, Pending>();
   // While Grok replays a session it loads, the user's own messages come from it; otherwise from the
   // session.
   private replaying = false;
+  // Grok can repeat the last replayed request's count just after session/load has returned.
+  private lastReplayCount: number | undefined;
   private turnRunning = false;
   private closing = false;
   private closed = false;
@@ -815,6 +851,8 @@ class GrokSession implements ProviderSession {
         sandbox: settings.sandbox,
       });
       onEvent({ type: 'models', models: session.catalog.models });
+      session.starting = false;
+      session.contextReading(undefined, undefined, true);
     } catch (error) {
       session.generation = 0;
       session.access?.close();
@@ -919,6 +957,7 @@ class GrokSession implements ProviderSession {
   // Sends a turn's prompt: the messages' text, then their images, which Grok takes in prompts, as its
   // answer to initialize says.
   private prompt(messages: Message[]): void {
+    this.lastReplayCount = undefined;
     const notices = selectPresentationNotices(
       messages.flatMap((message) => message.context?.presentationNotices ?? []),
     );
@@ -1038,6 +1077,7 @@ class GrokSession implements ProviderSession {
     if (value !== undefined) await this.setOption('model', value);
     this.settings.model = model;
     this.onEvent({ type: 'settings', model });
+    this.contextReading();
   }
 
   async setEffort(effort: ReasoningEffort | null): Promise<void> {
@@ -1129,6 +1169,7 @@ class GrokSession implements ProviderSession {
   ): Promise<Attached> {
     const generation = ++this.generations;
     this.generation = generation;
+    this.lastReplayCount = undefined;
     this.access?.close();
     const access = this.settings.toolset?.open();
     this.access = access;
@@ -1196,6 +1237,7 @@ class GrokSession implements ProviderSession {
           generation,
           sessionId: response.sessionId,
           configOptions: response.configOptions ?? [],
+          models: record(response)?.models,
           mcpServers,
         };
       }
@@ -1209,6 +1251,7 @@ class GrokSession implements ProviderSession {
         generation,
         sessionId,
         configOptions: response.configOptions ?? [],
+        models: record(response)?.models,
         mcpServers,
       };
     } catch (error) {
@@ -1223,13 +1266,21 @@ class GrokSession implements ProviderSession {
   }
 
   // Makes an attached process the session's current one; its end ends the session.
-  private use({ agent, generation, sessionId, configOptions, mcpServers }: Attached): void {
+  private use({ agent, generation, sessionId, configOptions, models, mcpServers }: Attached): void {
     this.agent = agent;
     this.generation = generation;
     this.sessionId = sessionId;
     this.configOptions = configOptions;
     this.mcpServers = mcpServers;
+    const sessionCatalog = catalogOf(models);
     this.catalog = catalogOf(agent.initialize._meta?.modelState);
+    if (this.catalog.models.length === 0) this.catalog = sessionCatalog;
+    else for (const [id, size] of sessionCatalog.windows) this.catalog.windows.set(id, size);
+    // Replayed chunks describe earlier requests. A catalog arriving after the replay carries only capacity.
+    this.lastContext = undefined;
+    const early = this.earlyUsage.get(sessionId);
+    this.earlyUsage.clear();
+    if (early) this.contextReading(early.used, early.size);
     void agent.process.ended.then((error) => {
       if (generation === this.generation) this.finish(error);
     });
@@ -1238,9 +1289,31 @@ class GrokSession implements ProviderSession {
   private handlers(generation: number): Handlers {
     const current = () => generation === this.generation && !this.closed;
     return {
-      update: ({ sessionId, update }) => {
+      update: (notification) => {
+        const { sessionId, update } = notification;
         // Updates of other sessions, such as subagents', belong to those.
-        if (!current() || sessionId !== this.sessionId) return;
+        if (!current()) return;
+        const usage = usageOf(notification);
+        if (this.sessionId === '' && usage) {
+          this.earlyUsage.set(sessionId, { ...this.earlyUsage.get(sessionId), ...usage });
+        }
+        if (sessionId !== this.sessionId) return;
+        let used = usage?.used;
+        if (used !== undefined) {
+          if (this.replaying) this.lastReplayCount = used;
+          else if (used === this.lastReplayCount) used = undefined;
+        }
+        if (update.sessionUpdate === 'usage_update') {
+          if (usage) this.contextReading(used, usage.size);
+          return;
+        }
+        if (update.sessionUpdate === 'config_option_update') {
+          this.configOptions = update.configOptions;
+          for (const event of this.translator.update(update)) this.onEvent(event);
+          this.contextReading(used);
+          return;
+        }
+        if (used !== undefined) this.contextReading(used);
         let appTool: { id: string; call: McpCall } | undefined;
         if (
           !this.replaying &&
@@ -1326,8 +1399,9 @@ class GrokSession implements ProviderSession {
         if (!current()) return;
         const catalog = catalogOf(modelState);
         if (catalog.models.length === 0) return;
-        this.catalog = catalog;
+        this.updateCatalog(catalog);
         this.onEvent({ type: 'models', models: catalog.models });
+        this.contextReading();
       },
     };
   }
@@ -1346,6 +1420,38 @@ class GrokSession implements ProviderSession {
       { sessionId: this.sessionId, configId, value },
     );
     this.configOptions = configOptions;
+  }
+
+  // During a load, notifications can precede the model catalog. Keep that count when its size arrives.
+  private contextReading(used?: number, nativeSize?: number, initial = false): void {
+    const model = this.choices().model ?? this.settings.model ?? this.catalog.defaultModel;
+    const previous = this.lastContext?.model === model ? this.lastContext : undefined;
+    const measured = nativeSize !== undefined || previous?.nativeSize === true;
+    const size =
+      nativeSize ??
+      (measured ? previous?.size : undefined) ??
+      (model === undefined ? undefined : this.catalog.windows.get(model)) ??
+      null;
+    const count = used ?? previous?.used ?? null;
+    if (size === null && count === null) {
+      this.lastContext = undefined;
+      return;
+    }
+    if (
+      !initial &&
+      previous?.used === count &&
+      previous.size === size &&
+      previous.nativeSize === measured
+    )
+      return;
+    this.lastContext = { used: count, size, model, nativeSize: measured };
+    if (!this.starting || this.replaying)
+      this.onEvent({
+        type: 'context',
+        used: count,
+        ...(size === null ? {} : { size }),
+        ...(!measured && size !== null ? { estimatedSize: true } : {}),
+      });
   }
 
   private choices(): { model?: string; effort?: ReasoningEffort } {
@@ -1414,7 +1520,16 @@ class GrokSession implements ProviderSession {
   // for, in place of the one initialize gave; later changes come with x.ai/models/update.
   private async settleCatalog(): Promise<void> {
     const listed = await listedModelState(this.agent.connection);
-    if (listed !== undefined) this.catalog = catalogOf(listed);
+    if (listed !== undefined) this.updateCatalog(catalogOf(listed));
+  }
+
+  private updateCatalog(catalog: Catalog): void {
+    if (!catalog.models.length) return;
+    for (const model of catalog.models) {
+      const size = this.catalog.windows.get(model.id);
+      if (size !== undefined && !catalog.windows.has(model.id)) catalog.windows.set(model.id, size);
+    }
+    this.catalog = catalog;
   }
 
   // An approval waits for the user; in yolo, Grok asks for none, and one it still asks for is allowed.
@@ -1612,6 +1727,7 @@ class GrokSession implements ProviderSession {
 
   // Follows a turn that Grok runs by itself, until Grok's notice that it completed.
   private followGrokTurn(promptId: string): void {
+    this.lastReplayCount = undefined;
     this.grokTurn = promptId;
     this.turnRunning = true;
     this.translator.endMessage();

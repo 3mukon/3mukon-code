@@ -153,7 +153,11 @@ describe('SessionPage', () => {
     await settle();
     rerender(shown('s1'));
     await settle();
-    emit(2, { type: 'context', used: 30_000, size: 200_000 });
+    emit(2, { type: 'context', used: null, size: 475_000, estimatedSize: true });
+    expect(screen.getByText('Context window: ≈475k tokens').title).toBe(
+      'Context window: ≈475,000 tokens',
+    );
+    emit(3, { type: 'context', used: 30_000, size: 200_000 });
     // The notice comes just before the context in use, near the divider's end.
     const context = screen.getByText('30k / 200k (15.0%)');
     expect(screen.getByText('Nearly used up').nextElementSibling).toBe(context);

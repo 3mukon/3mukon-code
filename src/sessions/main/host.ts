@@ -888,6 +888,13 @@ export class SessionHost {
       } else {
         replaying = false;
         if (hosted.state.historyFailed) this.apply(hosted, pastOf(replayed));
+        else if (hosted.state.context?.used == null) {
+          // Older records can lack a count. The last request in a replay can fill that gap.
+          const reading = replayed.findLast(
+            (item) => item.type === 'context' && item.used !== null,
+          );
+          if (reading) this.apply(hosted, reading);
+        }
       }
     };
   }
@@ -1942,8 +1949,29 @@ function clippedBytes(text: string, bytes: number): string {
   return kept + ellipsis;
 }
 
-function noticeOf({ id, from, fromTitle, summary, sentAt, report }: InboxMessage): InboxNotice {
-  return { id, from, fromTitle, summary, sentAt, ...(report === undefined ? {} : { report }) };
+function noticeOf({
+  id,
+  from,
+  fromTitle,
+  summary,
+  body,
+  sentAt,
+  report,
+}: InboxMessage): InboxNotice {
+  const trimmed = body.trim();
+  const bodyInfo = {
+    bytes: Buffer.byteLength(body, 'utf8'),
+    hasDetails: trimmed !== '' && trimmed !== summary.trim(),
+  };
+  return {
+    id,
+    from,
+    fromTitle,
+    summary,
+    sentAt,
+    bodyInfo,
+    ...(report === undefined ? {} : { report }),
+  };
 }
 
 function entryOf(message: InboxMessage): InboxEntry {

@@ -9,6 +9,8 @@ import type {
 } from './events';
 import type { SessionState, SessionStatus } from './session-state';
 
+export const TITLE_LENGTH = 60;
+
 // A session started in the app, in this run or an earlier one, as the Sessions list and the archived
 // list show it.
 export interface SessionSummary {
