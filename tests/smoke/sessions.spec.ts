@@ -21,6 +21,7 @@ const summary: SessionSummary = {
   status: 'idle',
   activeAt: 0,
 };
+const longPath = `/tmp/${'directory/'.repeat(28)}browser-profile`;
 const state: SessionState = {
   ...initialSessionState(),
   title: 'Long session',
@@ -37,7 +38,12 @@ const state: SessionState = {
         changes: [],
       },
     ]).flat(),
-    { type: 'message', id: 'a', role: 'agent', text: 'All 40 steps pass.' },
+    {
+      type: 'message',
+      id: 'a',
+      role: 'agent',
+      text: `All 40 steps pass.\n\n- Temporary folder: \`${longPath}\` removed.\n\n\`\`\`text\n${longPath}\n\`\`\``,
+    },
   ],
 };
 
@@ -72,6 +78,27 @@ test('a long session scrolls within its page, and the window’s page itself nev
         .getByText('All 40 steps pass.', { exact: true })
         .locator('xpath=ancestor::div[contains(@class, "rounded-lg")][1]'),
     ];
+    await window.setViewportSize({ width: 780, height: 720 });
+    const inlinePath = activity.locator('li code').filter({ hasText: longPath });
+    expect(
+      await inlinePath.evaluate((code) => {
+        const bubble = code.closest('.paper-bubble')?.getBoundingClientRect();
+        if (bubble === undefined) return false;
+        const lines = Array.from(code.getClientRects());
+        return (
+          lines.length > 1 &&
+          lines.every((line) => line.left >= bubble.left && line.right <= bubble.right)
+        );
+      }),
+    ).toBe(true);
+    expect(
+      await activity
+        .locator('pre')
+        .filter({ hasText: longPath })
+        .evaluate(
+          (pre) => pre.scrollWidth > pre.clientWidth && getComputedStyle(pre).overflowX === 'auto',
+        ),
+    ).toBe(true);
     for (const appearance of ['light', 'dark'] as const) {
       await window.emulateMedia({ colorScheme: appearance });
       for (const bubble of bubbles) {
