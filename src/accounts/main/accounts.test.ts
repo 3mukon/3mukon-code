@@ -169,6 +169,59 @@ describe('Accounts', () => {
     expect(claude.asked).toEqual([true]);
   });
 
+  it('normalizes cached, read and turn-reported windows to five-hour before weekly within each model group', async () => {
+    const antigravity = source('antigravity', () =>
+      Promise.resolve({
+        signIn: { state: 'signed-in', method: 'subscription' },
+        usage: {
+          windows: [
+            { model: 'Gemini Models', span: 'week', used: 14, resetsAt: 2 },
+            { model: 'Gemini Models', span: 'five-hour', used: 0, resetsAt: 1 },
+            { model: 'Claude and GPT models', span: 'week', used: 5, resetsAt: 4 },
+            { model: 'Claude and GPT models', span: 'five-hour', used: 1, resetsAt: 3 },
+          ],
+        },
+      }),
+    );
+    const claude = source('claude-code', () =>
+      Promise.resolve({ signIn: { state: 'signed-in', method: 'subscription' } }),
+    );
+    const storage = memoryUsageStorage({
+      antigravity: {
+        windows: [
+          { model: 'Gemini Models', span: 'week', used: 9, resetsAt: 2 },
+          { model: 'Gemini Models', span: 'five-hour', used: 2, resetsAt: 1 },
+        ],
+        readAt: 5,
+      },
+    });
+    const accounts = new Accounts([antigravity.fake, claude.fake], storage, clock().fake);
+    expect(accounts.list().accounts[0]?.usage?.windows.map((w) => [w.model, w.span])).toEqual([
+      ['Gemini Models', 'five-hour'],
+      ['Gemini Models', 'week'],
+    ]);
+    await accounts.readAll();
+    expect(accounts.list().accounts[0]?.usage?.windows.map((w) => [w.model, w.span])).toEqual([
+      ['Gemini Models', 'five-hour'],
+      ['Gemini Models', 'week'],
+      ['Claude and GPT models', 'five-hour'],
+      ['Claude and GPT models', 'week'],
+    ]);
+    claude.tell({
+      type: 'usage',
+      windows: [{ span: 'week', model: 'Fable', used: 20, resetsAt: null }],
+    });
+    claude.tell({ type: 'usage', windows: [weekly] });
+    claude.tell({ type: 'usage', windows: [fiveHour(15)] });
+    expect(
+      accounts.list().accounts[1]?.usage?.windows.map((w) => [w.model ?? 'all', w.span]),
+    ).toEqual([
+      ['all', 'five-hour'],
+      ['all', 'week'],
+      ['Fable', 'week'],
+    ]);
+  });
+
   it('drops the usage of a provider no longer signed in with a subscription, and keeps it, saying why, when a read fails', async () => {
     let answer: () => Promise<AccountRead> = () =>
       Promise.reject(new Error('Codex did not start.'));
@@ -195,9 +248,10 @@ describe('Accounts', () => {
       usage: { windows: [weekly] },
       usageProblem: 'refused',
     });
-    // A turn that reports a window clears it.
+    // A turn that reports a window clears it, and keeps shorter spans ahead of longer ones.
     codex.tell({ type: 'usage', windows: [fiveHour(10)] });
     expect(accounts.list().accounts[0]?.usageProblem).toBeUndefined();
+    expect(accounts.list().accounts[0]?.usage?.windows).toEqual([fiveHour(10), weekly]);
     answer = () => Promise.resolve({ signIn: { state: 'signed-in', method: 'key' } });
     time.pass(REFRESH_MS);
     await accounts.readAll();

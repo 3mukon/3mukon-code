@@ -178,6 +178,7 @@ test('long usage window names show in full when space allows and adapt in narrow
             const barBox = bar.getBoundingClientRect();
             const textBox = text.getBoundingClientRect();
             return {
+              label: name.textContent,
               truncated: name.scrollWidth > name.clientWidth + 1,
               nameLeft: nameBox.left,
               nameTop: nameBox.top,
@@ -196,10 +197,17 @@ test('long usage window names show in full when space allows and adapt in narrow
           };
         });
 
-      // Wide panel (default 1280px window): full names, aligned bars and readouts on one row each.
+      // Wide panel (default 1280px window): full names, aligned bars and readouts on one row each,
+      // ordered five-hour before weekly within each model group even from cached accounts.json.
       const wide = await measure(antigravity);
       expect(wide.overflow).toBe(false);
       expect(wide.rows).toHaveLength(4);
+      expect(wide.rows.map((row) => row.label)).toEqual([
+        '5-hour limit · Gemini models',
+        'Weekly limit · Gemini models',
+        '5-hour limit · Claude and GPT models',
+        'Weekly limit · Claude and GPT models',
+      ]);
       expect(wide.rows.every((row) => !row.truncated)).toBe(true);
       const wideBarLeft = wide.rows[0]?.barLeft ?? 0;
       const wideTextLeft = wide.rows[0]?.textLeft ?? 0;

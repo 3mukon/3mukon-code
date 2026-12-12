@@ -80,6 +80,51 @@ export type ResetOutcome = 'reset' | 'nothing-to-reset' | 'no-credit' | 'already
 // How much of a window counts as nearly used up, from which the session pages say so.
 export const NEARLY_USED = 80;
 
+const SPAN_MINUTES: Record<Exclude<WindowSpan, number>, number> = {
+  'five-hour': 5 * 60,
+  day: 24 * 60,
+  week: 7 * 24 * 60,
+  month: 30 * 24 * 60,
+};
+
+function spanOrder(span: WindowSpan | null): number {
+  if (span === null) return Number.POSITIVE_INFINITY;
+  if (typeof span === 'number') {
+    return Number.isFinite(span) ? span : Number.POSITIVE_INFINITY;
+  }
+  return SPAN_MINUTES[span];
+}
+
+// Orders a provider's windows consistently for storage and display: all-model windows first, then
+// each model group in first-seen order, and within each group shorter spans before longer ones
+// (such as five-hour before weekly), with unknown spans last.
+export function orderWindows(windows: readonly UsageWindow[]): UsageWindow[] {
+  const groups = new Map<string, number>();
+  const groupOf = (model: string | undefined): number => {
+    if (model === undefined) return 0;
+    let index = groups.get(model);
+    if (index === undefined) {
+      index = groups.size + 1;
+      groups.set(model, index);
+    }
+    return index;
+  };
+  return windows
+    .map((window, index) => ({
+      window,
+      group: groupOf(window.model),
+      span: spanOrder(window.span),
+      index,
+    }))
+    .sort(
+      (a, b) =>
+        a.group - b.group ||
+        (a.span === b.span ? 0 : a.span < b.span ? -1 : 1) ||
+        a.index - b.index,
+    )
+    .map(({ window }) => window);
+}
+
 // The window most used, where one is used at least that much; for the session pages' notice.
 export function mostUsed(usage: Usage | undefined, from = NEARLY_USED): UsageWindow | undefined {
   let most: UsageWindow | undefined;

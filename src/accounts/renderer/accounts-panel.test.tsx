@@ -145,6 +145,32 @@ describe('AccountsPanel', () => {
     expect(list?.className).toContain('minmax(9rem,max-content)');
   });
 
+  it('orders five-hour limits before weekly limits within each model group', () => {
+    const account: ProviderAccount = {
+      provider: 'antigravity',
+      signIn: { state: 'signed-in', method: 'subscription' },
+      usage: {
+        windows: [
+          { model: 'Gemini Models', span: 'week', used: 14, resetsAt: now + 60_000 },
+          { model: 'Gemini Models', span: 'five-hour', used: 0, resetsAt: now + 30_000 },
+          { model: 'Claude and GPT models', span: 'week', used: 5, resetsAt: null },
+          { model: 'Claude and GPT models', span: 'five-hour', used: 2, resetsAt: null },
+        ],
+        readAt: now,
+      },
+      resettable: false,
+      reading: false,
+    };
+    render(<AccountsPanel bridge={bridge()} accounts={[account]} onSignIn={vi.fn()} />);
+    const labels = screen.getAllByRole('meter').map((meter) => meter.getAttribute('aria-label'));
+    expect(labels).toEqual([
+      '5-hour limit · Gemini models',
+      'Weekly limit · Gemini models',
+      '5-hour limit · Claude and GPT models',
+      'Weekly limit · Claude and GPT models',
+    ]);
+  });
+
   it('offers Sign In for a provider not signed in, and Codex’s reset, saying what it did', async () => {
     const given = bridge();
     const onSignIn = vi.fn();

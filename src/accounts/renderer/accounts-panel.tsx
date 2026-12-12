@@ -5,6 +5,7 @@ import { Gauge } from '../../ui/renderer/icons';
 import { StateLabel, type StateTone } from '../../ui/renderer/state-label';
 import {
   NEARLY_USED,
+  orderWindows,
   type AccountsBridge,
   type ProviderAccount,
   type ResetOutcome,
@@ -162,7 +163,7 @@ function Usage({ account, now }: { account: ProviderAccount; now: number }) {
   return (
     <div className="mt-2">
       <ul className={LIST}>
-        {usage.windows.map((window) => (
+        {orderWindows(usage.windows).map((window) => (
           <WindowRow
             key={`${String(window.span)}\n${window.model ?? ''}`}
             window={window}

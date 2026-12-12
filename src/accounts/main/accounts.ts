@@ -1,14 +1,15 @@
 import ElectronStore from 'electron-store';
 import { z } from 'zod';
 import type { ProviderId } from '../../sessions/shared/events';
-import type {
-  AccountsList,
-  ProviderAccount,
-  ResetOutcome,
-  SignIn,
-  Usage,
-  UsageProblem,
-  UsageWindow,
+import {
+  orderWindows,
+  type AccountsList,
+  type ProviderAccount,
+  type ResetOutcome,
+  type SignIn,
+  type Usage,
+  type UsageProblem,
+  type UsageWindow,
 } from '../shared/accounts';
 import type { ProviderInstall } from '../../installs/main/install';
 import type { InstallView } from '../../installs/shared/installs';
@@ -72,11 +73,13 @@ export function usageStorage(folder: string): UsageStorage {
 
 function usageOf(stored: z.infer<typeof storedUsage>): Usage {
   return {
-    windows: stored.windows.map(({ model, remaining, ...window }) => ({
-      ...window,
-      ...(model === undefined ? {} : { model }),
-      ...(remaining === undefined ? {} : { remaining }),
-    })),
+    windows: orderWindows(
+      stored.windows.map(({ model, remaining, ...window }) => ({
+        ...window,
+        ...(model === undefined ? {} : { model }),
+        ...(remaining === undefined ? {} : { remaining }),
+      })),
+    ),
     ...(stored.resets === undefined ? {} : { resets: stored.resets }),
     readAt: stored.readAt,
   };
@@ -145,7 +148,11 @@ export class Accounts {
   ) {
     const kept = storage.load();
     this.held = sources.map((source) => {
-      const usage = kept[source.id];
+      const keptUsage = kept[source.id];
+      const usage =
+        keptUsage === undefined
+          ? undefined
+          : { ...keptUsage, windows: orderWindows(keptUsage.windows) };
       const install = installs.find((candidate) => candidate.provider === source.id);
       return {
         source,
@@ -308,7 +315,11 @@ export class Accounts {
     held.signIn = read.signIn;
     const subscribed = read.signIn.state === 'signed-in' && read.signIn.method === 'subscription';
     if (read.usage !== undefined) {
-      held.usage = { ...read.usage, readAt: this.timers.now() };
+      held.usage = {
+        ...read.usage,
+        windows: orderWindows(read.usage.windows),
+        readAt: this.timers.now(),
+      };
       delete held.usageProblem;
       this.save();
     } else if (read.usageProblem !== undefined) {
@@ -339,7 +350,7 @@ export class Accounts {
     const resets = news.resets ?? held.usage?.resets;
     delete held.usageProblem;
     held.usage = {
-      windows,
+      windows: orderWindows(windows),
       ...(resets === undefined ? {} : { resets }),
       readAt: this.timers.now(),
     };
