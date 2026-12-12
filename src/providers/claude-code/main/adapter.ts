@@ -55,7 +55,12 @@ import { orderedEfforts } from '../../../sessions/shared/efforts';
 import type { SendableImageType } from '../../../sessions/shared/images';
 import type { AccountNews, AccountSource } from '../../../accounts/main/source';
 import type { Binary, ProviderInstall } from '../../../installs/main/install';
-import { eventWindows, experimentalWindows, readClaudeSignIn } from './account';
+import {
+  eventWindows,
+  experimentalWindows,
+  readClaudeSignIn,
+  reportedModelWindows,
+} from './account';
 import { defaultGatewaysDir, existingGatewayPath, gatewayPath, listGateways } from './gateways';
 import { approvalResult, questionResult, toRequest, type ClaudeRequest } from './requests';
 import { sandboxFolders, sandboxSettings, type SandboxFolders } from './sandbox';
@@ -487,6 +492,14 @@ function countContext(query: Query): Promise<SDKControlGetContextUsageResponse |
   ).catch(() => undefined);
 }
 
+// Claude Code measures /context against its resolved window. The model limit can be larger,
+// and the threshold that triggers compaction has already subtracted a reserve.
+function contextWindow(usage: SDKControlGetContextUsageResponse): number | undefined {
+  return [usage.rawMaxTokens, usage.maxTokens].find(
+    (size) => Number.isSafeInteger(size) && size > 0,
+  );
+}
+
 // Whether the session's model takes images, which Claude Code does not say. Every Claude model does.
 // What another model takes, or one a gateway gives a Claude model's name, the app cannot know.
 function imageInput(gateway: string | null, model: string | undefined): Availability['images'] {
@@ -620,11 +633,12 @@ class ClaudeCodeSession implements ProviderSession {
   // The switches sent to the running process and not yet answered, which a gateway switch lets
   // finish there first.
   private readonly sent = new Set<Promise<void>>();
-  // An asynchronous count belongs to the query and model request that asked for it.
+  // A new summary supersedes an older one. A streamed count supersedes only its occupancy.
   private contextRevision = 0;
-  private contextSelection = 0;
+  private contextRead = 0;
   private requestUsage: { id: string; input: number; used: number; streaming: boolean } | undefined;
   private lastUsed: number | undefined;
+  private confirmedWindow: number | undefined;
   private title: string | undefined;
 
   // Resolves once Claude Code has started and answered the SDK's initialization.
@@ -820,11 +834,11 @@ class ClaudeCodeSession implements ProviderSession {
       this.settings.model = model;
     });
     this.contextRevision++;
-    this.contextSelection++;
     this.lastUsed = undefined;
+    this.confirmedWindow = undefined;
     this.requestUsage = undefined;
     this.onEvent({ type: 'settings', model });
-    void this.refreshContext(true);
+    void this.refreshContext('estimate');
   }
 
   async setEffort(effort: ReasoningEffort | null): Promise<void> {
@@ -983,42 +997,53 @@ class ClaudeCodeSession implements ProviderSession {
     if (gatewayChanged) this.onEvent({ type: 'settings', gateway: this.settings.gateway });
     this.onEvent({ type: 'models', models: modelOptions(init.models, usage?.model) });
     if (usage !== undefined) {
+      const size = contextWindow(usage);
       this.onEvent({
         type: 'context',
         used: usage.totalTokens,
-        size: usage.maxTokens,
-        estimatedSize: true,
+        ...(size === undefined ? {} : { size, estimatedSize: true }),
         fallbackUsed: true,
       });
     }
   }
 
-  // The SDK's count is asynchronous. A newer model request may already have reported its own usage.
-  private async refreshContext(estimated: boolean): Promise<void> {
+  // During a turn the SDK can resolve or raise the window while its token count still belongs to
+  // the previous response. Only the streamed request supplies occupancy then.
+  private async refreshContext(source: 'estimate' | 'window' | 'completed'): Promise<void> {
     const query = this.connection.query;
-    const selection = this.contextSelection;
+    const read = ++this.contextRead;
     const revision = this.contextRevision;
     const usage = await countContext(query);
     if (
       !usage ||
+      this.closing ||
       this.closed ||
       this.connection.query !== query ||
-      selection !== this.contextSelection
+      read !== this.contextRead
     )
       return;
+    const size = contextWindow(usage);
+    if (source === 'window') {
+      if (size === undefined || size === this.confirmedWindow) return;
+      this.confirmedWindow = size;
+      this.onEvent({ type: 'context', used: null, size });
+      return;
+    }
+    const estimated = source === 'estimate';
     const current = revision === this.contextRevision;
     if (!current && !estimated) return;
+    if (!estimated && size !== undefined) this.confirmedWindow = size;
     if (current) this.lastUsed = estimated ? undefined : usage.totalTokens;
     this.onEvent({
       type: 'context',
       used: current ? usage.totalTokens : null,
-      size: usage.maxTokens,
+      ...(size === undefined ? {} : { size }),
       ...(estimated ? { estimatedSize: true, fallbackUsed: true } : {}),
     });
   }
 
   private async afterTurn(completed: boolean): Promise<void> {
-    await this.refreshContext(!completed);
+    await this.refreshContext(completed ? 'completed' : 'estimate');
     // Without a title, the SDK's summary repeats the latest prompt. Only report a title it actually kept.
     try {
       const info = await getSessionInfo(this.settings.sessionId, { dir: this.settings.cwd });
@@ -1089,8 +1114,9 @@ class ClaudeCodeSession implements ProviderSession {
     }
     this.settings.gateway = gateway;
     this.contextRevision++;
-    this.contextSelection++;
+    this.contextRead++;
     this.lastUsed = undefined;
+    this.confirmedWindow = undefined;
     this.requestUsage = undefined;
     this.connection = this.connect();
     try {
@@ -1176,13 +1202,16 @@ class ClaudeCodeSession implements ProviderSession {
         used,
         streaming: event?.type === 'message_start' || previous?.streaming === true,
       };
+      // A non-streaming response can arrive in several blocks with the same message id.
+      if (message.type === 'assistant' && !previous) void this.refreshContext('window');
     } else if (event?.type === 'message_delta' && this.requestUsage?.streaming) {
       const total = this.requestUsage.input + event.usage.output_tokens;
       if (!Number.isSafeInteger(total)) return;
       used = Math.max(this.requestUsage.used, total);
       this.requestUsage.used = used;
-    } else if (event?.type === 'message_stop' && this.requestUsage) {
+    } else if (event?.type === 'message_stop' && this.requestUsage?.streaming) {
       this.requestUsage.streaming = false;
+      void this.refreshContext('window');
     }
     if (used !== undefined && Number.isSafeInteger(used) && used > 0 && used !== this.lastUsed) {
       this.lastUsed = used;
@@ -1200,21 +1229,13 @@ class ClaudeCodeSession implements ProviderSession {
         // Claude Code also runs turns of its own, as for a background task's notice or an automatic
         // continuation. Each turn opens with its init, and the session follows such a turn until its
         // result as it does the app's, so that its calls to the app's tools come within a turn.
-        if (
-          message.type === 'system' &&
-          message.subtype === 'init' &&
-          !this.turnRunning &&
-          !this.closing
-        ) {
-          this.startTurn();
+        if (message.type === 'system' && message.subtype === 'init' && !this.closing) {
+          if (!this.turnRunning) this.startTurn();
+          // The process's startup estimate precedes the turn's compaction policy.
+          void this.refreshContext('window');
+          if (imageInput(this.settings.gateway, message.model) !== connection.images)
+            this.reportAvailability(connection, message.mcp_servers, message.model);
         }
-        // A turn's first message names the model it runs, which the user may have switched.
-        if (
-          message.type === 'system' &&
-          message.subtype === 'init' &&
-          imageInput(this.settings.gateway, message.model) !== connection.images
-        )
-          this.reportAvailability(connection, message.mcp_servers, message.model);
         if (message.type === 'assistant' && message.parent_tool_use_id === null) {
           for (const block of message.message.content) {
             if (block.type !== 'tool_use' || !this.settings.toolset) continue;
@@ -1268,6 +1289,13 @@ class ClaudeCodeSession implements ProviderSession {
     if (this.settings.gateway !== null) return;
     if (message.type === 'rate_limit_event') {
       const windows = eventWindows(message.rate_limit_info);
+      if (windows.length > 0) this.link.hear({ type: 'usage', windows });
+    } else if (
+      message.type === 'assistant' &&
+      message.parent_tool_use_id === null &&
+      message.usage_report
+    ) {
+      const windows = reportedModelWindows(message.usage_report);
       if (windows.length > 0) this.link.hear({ type: 'usage', windows });
     } else if (message.type === 'assistant' && message.error === 'authentication_failed') {
       this.link.hear({ type: 'signed-out' });

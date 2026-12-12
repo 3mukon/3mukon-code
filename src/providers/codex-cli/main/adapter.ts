@@ -199,8 +199,11 @@ type Connect = (cwd: string, handlers: RpcHandlers, launch?: Launch) => Promise<
 
 interface SessionRuntime {
   connect: Connect;
-  readWindows(cwd: string): Promise<Map<string, ModelWindow>>;
+  readWindows(): Promise<Map<string, ModelWindow>>;
 }
+
+// A missing or temporarily unavailable catalog should not spawn a command on every session open.
+const WINDOW_RETRY_MS = 60_000;
 
 // How the sessions take part in Codex's account (ADR-0017): those running on Codex's own sign-in lend
 // their app-servers to the account's calls, and pass on what Codex reports of the account.
@@ -234,23 +237,41 @@ export function createCodexProvider({
   // A session's app-servers all run the binary it started with, which a session downloads first where
   // the app has to run its own copy and has none of the pinned version (ADR-0039).
   let cachedWindows:
-    { path: string; version: string; reading: Promise<Map<string, ModelWindow>> } | undefined;
+    | {
+        path: string;
+        version: string;
+        reading: Promise<Map<string, ModelWindow>>;
+        retryAt?: number;
+      }
+    | undefined;
   const sessionRuntime = async (): Promise<SessionRuntime> => {
     if (startRpc && !install)
       return { connect: initialized(startRpc), readWindows: () => Promise.resolve(new Map()) };
     const binary = await installed().prepare();
     return {
       connect: initialized(startRpc ?? from(binary.path)),
-      readWindows(cwd) {
-        if (cachedWindows?.path === binary.path && cachedWindows.version === binary.version)
+      readWindows() {
+        if (
+          cachedWindows?.path === binary.path &&
+          cachedWindows.version === binary.version &&
+          (cachedWindows.retryAt === undefined || Date.now() < cachedWindows.retryAt)
+        )
           return cachedWindows.reading;
-        // --bundled reads only this binary's catalog; thread reports take precedence.
-        const reading = probes
-          .readJson(binary.path, ['debug', 'models', '--bundled'], cwd, undefined, 8 * 1024 * 1024)
-          .then(modelWindows)
-          .catch(() => {
-            if (cachedWindows?.reading === reading) cachedWindows = undefined;
-            return new Map<string, ModelWindow>();
+        const reading = inProbeFolder('codex-windows-', (cwd) =>
+          probes.readJson(
+            binary.path,
+            ['debug', 'models', '--bundled'],
+            cwd,
+            undefined,
+            8 * 1024 * 1024,
+          ),
+        )
+          .catch(() => undefined)
+          .then((value) => {
+            const windows = modelWindows(value);
+            if (windows.size === 0 && cachedWindows?.reading === reading)
+              cachedWindows.retryAt = Date.now() + WINDOW_RETRY_MS;
+            return windows;
           });
         cachedWindows = { path: binary.path, version: binary.version, reading };
         return reading;
@@ -739,7 +760,7 @@ class CodexSession implements ProviderSession {
   // The model the native thread actually selected, which may differ from its catalog default.
   private effectiveModel: string | null = null;
   private firstParty = false;
-  private windows = new Map<string, ModelWindow>();
+  private windowRevision = 0;
   private configuredWindow: number | undefined;
   // The policy Codex gave the thread for each level it started or resumed in, as Codex's own settings
   // shape it, such as the network access of its workspace-write.
@@ -1064,15 +1085,11 @@ class CodexSession implements ProviderSession {
   // The models, the defaults that Codex's configuration names for the session's folder, under the
   // gateway's own, and the reasoning summaries the session's turns ask for.
   private async refreshModels(gateway: Defaults): Promise<void> {
-    const [models, configured, windows] = await Promise.all([
+    const [models, configured] = await Promise.all([
       allModels(this.rpc),
       configuredDefaults(this.rpc, this.settings.cwd),
-      this.firstParty
-        ? this.runtime.readWindows(this.settings.cwd)
-        : Promise.resolve(new Map<string, ModelWindow>()),
     ]);
     this.models = models;
-    this.windows = windows;
     this.configuredWindow = configured.contextWindow;
     this.defaults = overGateway(gateway, configured);
     this.summary = askedSummary(this.settings.gateway, configured);
@@ -1081,15 +1098,29 @@ class CodexSession implements ProviderSession {
     this.reportAvailability();
   }
 
+  // Opening the thread never waits for the optional catalog. A switch or measured window can
+  // supersede the request while the binary is still answering it.
   private reportWindow(model: string | null | undefined): void {
-    const window = model ? this.windows.get(model) : undefined;
-    if (this.firstParty && window)
+    const revision = ++this.windowRevision;
+    if (!this.firstParty || !model) return;
+    const generation = this.generation;
+    void this.runtime.readWindows().then((windows) => {
+      if (
+        this.closing ||
+        this.closed ||
+        generation !== this.generation ||
+        revision !== this.windowRevision
+      )
+        return;
+      const window = windows.get(model);
+      if (!window) return;
       this.onEvent({
         type: 'context',
         used: null,
         size: effectiveWindow(window, this.configuredWindow),
         estimatedSize: true,
       });
+    });
   }
 
   private reportAvailability(): void {
@@ -1448,6 +1479,7 @@ class CodexSession implements ProviderSession {
   }
 
   private emit(event: SessionEvent): void {
+    if (event.type === 'context' && event.size != null) this.windowRevision++;
     if (event.type === 'settings' && typeof event.model === 'string') {
       this.effectiveModel = event.model;
       this.reportAvailability();

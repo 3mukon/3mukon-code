@@ -49,6 +49,8 @@ that order without weakening pointer isolation while the test runs. Otherwise an
 late callback opens Electron's modal error box and makes a successful UI assertion time out in
 cleanup.
 
+The launchers also keep the development build off the Mac's screen: they give it `--smoke-background`, under which it runs without a Dock icon and never shows its window, which takes no focus, ignores the mouse and is transparent (DOC-mod-app), so that the Mac's cursor never lies over it. The shield does not show over a transparent window, since a shield that showed where no window can be seen would take the user's own clicks on what lies beneath it. `tests/smoke/launch.spec.ts` checks that the window stays hidden and unfocused with no shield showing.
+
 ## Occurrences
 
 - 2026-11-04: the Sessions list's read ahead and drags in `tests/smoke/sessions.spec.ts`, which also failed the check command now and then.

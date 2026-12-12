@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import type { CanUseTool } from '@anthropic-ai/claude-agent-sdk';
+import type { AccountNews } from '../../../accounts/main/source';
 import type { ProviderInstall } from '../../../installs/main/install';
 import type { ToolsetAccess } from '../../../sessions/main/provider';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Availability } from '../../../sessions/shared/automation';
 import type { SandboxLevel, SessionEvent } from '../../../sessions/shared/events';
+import { applyEvent, initialSessionState } from '../../../sessions/shared/session-state';
 import { createClaudeCodeProvider } from './adapter';
 import { sandboxSettings } from './sandbox';
 
@@ -170,6 +172,7 @@ let gatewaysDir: string;
 beforeEach(() => {
   fakes.queries.length = 0;
   fakes.usage.model = 'claude-opus-5';
+  fakes.usage.maxTokens = 200_000;
   fakes.stalled.clear();
   gatewaysDir = mkdtempSync(join(tmpdir(), 'gateways-'));
   writeFileSync(join(gatewaysDir, 'work.json'), '{}');
@@ -207,7 +210,7 @@ async function startSession(
   const session = await provider.start({ cwd: '/work', ...options }, (event) => {
     events.push(event);
   });
-  return { session, events };
+  return { session, events, provider };
 }
 
 // A session with the toolset bound, and what its adapter told the toolset of its availability.
@@ -505,6 +508,52 @@ describe('the Claude Code provider', () => {
 });
 
 describe('a Claude Code session', () => {
+  it('reports the separate Fable week from live limits and scoped /usage rows on its own account', async () => {
+    const { session, provider, events } = await startSession();
+    const news: AccountNews[] = [];
+    provider.onAccountNews((item) => news.push(item));
+    const limit = {
+      type: 'rate_limit_event',
+      rate_limit_info: {
+        status: 'allowed_warning',
+        rateLimitType: 'seven_day_overage_included',
+        utilization: 0.84,
+        resetsAt: 1_800_000_000,
+      },
+    };
+    const row = {
+      kind: 'weekly_scoped',
+      scope: { model: { display_name: 'Fable' } },
+      percent: 86,
+      resets_at: new Date(1_800_000_000_000).toISOString(),
+    };
+    const report = {
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { id: 'usage', model: '<synthetic>', content: [] },
+      usage_report: {
+        rate_limits: {
+          limits: [row, { ...row, scope: { surface: { display_name: 'App' } } }],
+        },
+      },
+    };
+    current().push(limit);
+    current().push(report);
+    current().push({ ...report, parent_tool_use_id: 'child' });
+    await playTurn(session, events, 'Check limits');
+    await session.setGateway('work');
+    current().push(limit);
+    current().push(report);
+    await playTurn(session, events, 'Check the gateway');
+    await session.close();
+    expect(news).toEqual(
+      [84, 86].map((used) => ({
+        type: 'usage',
+        windows: [{ span: 'week', model: 'Fable', used, resetsAt: 1_800_000_000_000 }],
+      })),
+    );
+  });
+
   it('starts without a count of the context when Claude Code takes too long to give one', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     fakes.stalled.add('getContextUsage');
@@ -530,6 +579,65 @@ describe('a Claude Code session', () => {
     expect(events.some((event) => event.type === 'context')).toBe(false);
   });
 
+  it('replaces the startup estimate at turn init and follows window adjustments before the turn ends', async () => {
+    fakes.usage.maxTokens = 1_000_000;
+    const { session, events } = await startSession();
+    const state = () => events.reduce(applyEvent, initialSessionState());
+    expect(state().context).toEqual({ used: 1200, size: 1_000_000, estimatedSize: true });
+    const window = { ...fakes.usage, totalTokens: 363, rawMaxTokens: 400_000 };
+    const read = current().getContextUsage.mockResolvedValueOnce(window);
+    await session.send('Work with tools');
+    current().push(init);
+    await waitFor(() => state().context?.size === 400_000);
+    expect(state().context).toEqual({ used: 1200, size: 400_000 });
+
+    const stream = (event: unknown) => {
+      current().push({ type: 'stream_event', parent_tool_use_id: null, event });
+    };
+    stream({
+      type: 'message_start',
+      message: {
+        id: 'm1',
+        model: init.model,
+        usage: { input_tokens: 258_990, output_tokens: 1 },
+      },
+    });
+    stream({ type: 'message_delta', usage: { output_tokens: 10 } });
+    const adjusted = { ...window, rawMaxTokens: 550_298, totalTokens: 258_990 };
+    read.mockResolvedValueOnce(adjusted);
+    stream({ type: 'message_stop' });
+    await waitFor(() => state().context?.size === 550_298);
+    expect(state().turnRunning).toBe(true);
+    expect(state().context).toEqual({ used: 259_000, size: 550_298 });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores a late turn window after a newer request has already calibrated it', async () => {
+    const { session, events } = await startSession();
+    const delayed = Promise.withResolvers<typeof fakes.usage>();
+    const read = current()
+      .getContextUsage.mockReturnValueOnce(delayed.promise)
+      .mockResolvedValueOnce({ ...fakes.usage, maxTokens: 400_000 });
+    await session.send('Check the window');
+    current().push(init);
+    const message = {
+      id: 'response',
+      model: init.model,
+      content: [],
+      usage: { input_tokens: 120, output_tokens: 3 },
+    };
+    current().push({ type: 'assistant', parent_tool_use_id: null, message });
+    current().push({ type: 'assistant', parent_tool_use_id: null, message });
+    await waitFor(() => events.some((event) => event.type === 'context' && event.size === 400_000));
+    delayed.resolve({ ...fakes.usage, maxTokens: 1_000_000 });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(events.reduce(applyEvent, initialSessionState()).context).toEqual({
+      used: 123,
+      size: 400_000,
+    });
+  });
+
   it('updates context across model requests in one turn and excludes subagents and synthetic messages', async () => {
     const { session, events } = await startSession();
     await session.send('Check then report');
@@ -551,6 +659,7 @@ describe('a Claude Code session', () => {
     stream({ type: 'message_start', message: response(9999) }, 'subagent');
     stream({ type: 'message_delta', usage: { output_tokens: 14 } });
     stream({ type: 'message_stop' });
+    await waitFor(() => events.some((event) => event.type === 'context' && event.used === null));
     current().push({ type: 'assistant', parent_tool_use_id: null, message: response(100) });
     stream({ type: 'message_delta', usage: { output_tokens: 222 } });
     current().push({
@@ -563,6 +672,7 @@ describe('a Claude Code session', () => {
     expect(events.filter((event) => event.type === 'context').slice(1)).toEqual([
       { type: 'context', used: 701 },
       { type: 'context', used: 714 },
+      { type: 'context', used: null, size: 200_000 },
       { type: 'context', used: 811 },
     ]);
   });

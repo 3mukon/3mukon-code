@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -494,8 +494,8 @@ async function startSession(
   return { session, events };
 }
 
-it('reads the bundled window for first-party threads and follows model switches and scoped reroutes', async () => {
-  const windows = [
+const catalog = {
+  models: [
     {
       slug: 'gpt-default',
       context_window: 500_000,
@@ -508,17 +508,21 @@ it('reads the bundled window for first-party threads and follows model switches 
       max_context_window: 100_000,
       effective_context_window_percent: 90,
     },
-  ];
-  const read = vi.spyOn(Probes.prototype, 'readJson').mockResolvedValue({ models: windows });
+  ],
+};
+
+it('reads the bundled window for first-party threads and follows model switches and scoped reroutes', async () => {
+  const read = vi.spyOn(Probes.prototype, 'readJson').mockResolvedValue(catalog);
   configuredWindow = 200_000;
   const { events, session } = await startSession();
   const windowsSeen = () =>
     events.filter((event) => event.type === 'context').map((event) => event.size);
+  await waitFor(() => windowsSeen().length > 0);
   expect(windowsSeen()).toEqual([190_000]);
   expect(read).toHaveBeenCalledWith(
     binary.path,
     ['debug', 'models', '--bundled'],
-    '/work',
+    expect.stringContaining('codex-windows-'),
     undefined,
     expect.any(Number),
   );
@@ -527,11 +531,13 @@ it('reads the bundled window for first-party threads and follows model switches 
   current().emit('model/rerouted', { threadId: 'other', toModel: 'gpt-default' });
   expect(windowsSeen()).toEqual([190_000, 90_000]);
   current().emit('model/rerouted', { threadId: 'th1', toModel: 'gpt-default' });
+  await waitFor(() => windowsSeen().length === 3);
   expect(windowsSeen()).toEqual([190_000, 90_000, 190_000]);
   const resumed: SessionEvent[] = [];
   await provider().resume({ cwd: '/work', sessionId: 'th1' }, (event) => {
     resumed.push(event);
   });
+  await waitFor(() => resumed.some((event) => event.type === 'context'));
   const stored: SessionState = {
     ...initialSessionState(),
     model: null,
@@ -545,6 +551,63 @@ it('reads the bundled window for first-party threads and follows model switches 
   const thirdParty = await startSession();
   expect(thirdParty.events.some((event) => event.type === 'context')).toBe(false);
   expect(read).not.toHaveBeenCalled();
+});
+
+it('opens and resumes while a shared catalog is pending and uses only the current selection', async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const read = vi.spyOn(Probes.prototype, 'readJson').mockReturnValue(pending.promise);
+  const codex = provider();
+  const switched: SessionEvent[] = [];
+  const session = await codex.start({ cwd: '/work' }, (event) => switched.push(event));
+  await session.setModel('gpt-small');
+  const measured: SessionEvent[] = [];
+  await codex.resume({ cwd: '/other', sessionId: 'th2' }, (event) => measured.push(event));
+  current().emit('thread/tokenUsage/updated', {
+    threadId: 'th2',
+    tokenUsage: { last: { totalTokens: 42 }, modelContextWindow: 123_000 },
+  });
+  const closed: SessionEvent[] = [];
+  const stopped = await codex.start({ cwd: '/work' }, (event) => closed.push(event));
+  await stopped.close();
+  const gateway: SessionEvent[] = [];
+  const moved = await codex.start({ cwd: '/work' }, (event) => gateway.push(event));
+  await moved.setGateway('work');
+  expect(read).toHaveBeenCalledOnce();
+  expect(switched.some((event) => event.type === 'context')).toBe(false);
+  pending.resolve(catalog);
+  await waitFor(() => switched.some((event) => event.type === 'context'));
+  expect(switched.filter((event) => event.type === 'context')).toEqual([
+    { type: 'context', used: null, size: 90_000, estimatedSize: true },
+  ]);
+  expect(measured.filter((event) => event.type === 'context')).toEqual([
+    { type: 'context', used: 42, size: 123_000 },
+  ]);
+  expect([...closed, ...gateway].some((event) => event.type === 'context')).toBe(false);
+});
+
+it('reuses a failed catalog lookup briefly and retries it on a later open', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+  const read = vi
+    .spyOn(Probes.prototype, 'readJson')
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValue(catalog);
+  const codex = provider();
+  const events: SessionEvent[] = [];
+  const collect = (event: SessionEvent) => events.push(event);
+  await codex.start({ cwd: '/work' }, collect);
+  const cwd = read.mock.calls[0]?.[2];
+  if (!cwd) throw new Error('No catalog probe was started.');
+  await waitFor(() => !existsSync(cwd));
+  // The folder can be gone before its removal's callback runs, and the fakes answer in microtasks:
+  // let that callback settle the failed lookup before the next open looks at it.
+  await new Promise((resolve) => setImmediate(resolve));
+  await codex.resume({ cwd: '/work', sessionId: 'th1' }, collect);
+  expect(read).toHaveBeenCalledOnce();
+  expect(events.some((event) => event.type === 'context')).toBe(false);
+  now.mockReturnValue(61_001);
+  await codex.start({ cwd: '/work' }, collect);
+  await waitFor(() => events.some((event) => event.type === 'context'));
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it('only takes live occupancy from the current thread and model selection', async () => {

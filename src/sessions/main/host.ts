@@ -887,7 +887,7 @@ export class SessionHost {
         replayed.push(event);
       } else {
         replaying = false;
-        if (hosted.state.historyFailed) this.apply(hosted, pastOf(replayed));
+        if (hosted.state.historyFailed) this.applyHistory(hosted, replayed);
         else if (hosted.state.context?.used == null) {
           // Older records can lack a count. The last request in a replay can fill that gap.
           const reading = replayed.findLast(
@@ -909,28 +909,32 @@ export class SessionHost {
   }
 
   private async history(hosted: Hosted, sessionId: string): Promise<void> {
-    let past: SessionEvent;
+    let events: SessionEvent[] | undefined;
     try {
-      past = pastOf(await this.provider(hosted.provider).history(sessionId, hosted.cwd));
+      events = await this.provider(hosted.provider).history(sessionId, hosted.cwd);
     } catch (error) {
       console.error('A session’s history could not be read:', error);
-      past = { type: 'history', events: [], failed: true };
     }
-    if (this.sessions.get(hosted.id) !== hosted) return;
-    this.apply(hosted, past);
-    // The inbox gives how far each message has come, and a message the history does not give stands
-    // where its notice first did, the oldest first (ADR-0048).
+    if (this.sessions.get(hosted.id) === hosted) this.applyHistory(hosted, events);
+  }
+
+  // Fold the inbox last, in the same update as the history. Even a failed read shows the notices;
+  // a later replay brings back the items their anchors name, and so their places (ADR-0048).
+  private applyHistory(hosted: Hosted, events: SessionEvent[] | undefined): void {
+    const past = pastOf(events ?? []);
+    if (events === undefined) past.failed = true;
     const messages = this.inboxes.list(hosted.id).sort((a, b) => a.sentAt - b.sentAt);
     if (messages.length > 0) {
       const after = messages.flatMap((message) =>
         message.after === undefined ? [] : [[message.id, message.after] as const],
       );
-      this.apply(hosted, {
+      past.events.push({
         type: 'inbox',
         notices: messages.map(activityNoticeOf),
         ...(after.length === 0 ? {} : { after: Object.fromEntries(after) }),
       });
     }
+    this.apply(hosted, past);
   }
 
   private recordAnswer(
@@ -1361,10 +1365,11 @@ export class SessionHost {
 
   // A message shows in the session's activity as it arrives, after the items it keeps for that, where
   // the activity is on hand; a session of an earlier run whose history is still to be read shows it
-  // once the history is read, after it (ADR-0048).
+  // once the history is read, after it (ADR-0048). Where the history could not be read, it shows at
+  // once but keeps no items, since the timeline lacks the conversation a replay will put it after.
   private enqueue(hosted: Hosted, input: Parameters<SessionInboxes['send']>[0]): InboxMessage {
     const shown = !hosted.state.loadingHistory;
-    const after = shown ? timelineAnchors(hosted.state) : [];
+    const after = shown && !hosted.state.historyFailed ? timelineAnchors(hosted.state) : [];
     const message = this.inboxes.send(after.length === 0 ? input : { ...input, after });
     if (shown) this.apply(hosted, { type: 'inbox', notices: [activityNoticeOf(message)] });
     this.notifyInbox(hosted);
@@ -1646,7 +1651,9 @@ export class SessionHost {
   // Keeps what a later run needs to list the session, show its history and resume it as it is now,
   // once the provider has started it: its title as the list shows it, the title the app wrote and the
   // one its provider gave, its latest activity, whether it is archived, how much of its context
-  // window it took when the provider last said, and the settings it has, saved when they change.
+  // window it took when the provider last said, and the settings it has, saved when they change; a
+  // count of the context during a turn waits for the record's next other change, the turn's end or
+  // the session's close.
   private keep(hosted: Hosted): void {
     const { sessionId, state, chosen } = hosted;
     if (sessionId === undefined) return;
@@ -1664,14 +1671,23 @@ export class SessionHost {
       ...(hosted.parent === undefined ? {} : { parent: hosted.parent }),
       activeAt: hosted.activeAt,
       ...(hosted.archived ? { archived: true } : {}),
-      ...(context === undefined ? {} : { context }),
       mode: state.mode ?? chosen.mode,
       gateway: state.gateway === undefined ? chosen.gateway : state.gateway,
       model: state.model === undefined ? chosen.model : state.model,
       effort: state.effort === undefined ? chosen.effort : state.effort,
       sandbox: state.sandbox ?? chosen.sandbox,
     };
-    if (before === undefined || !sameFields(before, record)) this.records.keep(record);
+    if (before) {
+      const { context: saved, ...metadata } = before;
+      // The live meter follows every request. Save a changing count with the next record change,
+      // at turn end or on close, even if the provider stopped mid-turn.
+      if (sameFields(metadata, record)) {
+        if (state.turnRunning || context === saved) return;
+        if (saved && context && sameFields(saved, context)) return;
+      }
+    }
+    if (context) record.context = context;
+    this.records.keep(record);
   }
 
   // Tells the listeners when what the lists show has changed: a change to a session that was archived
@@ -1822,7 +1838,7 @@ function byActivity(left: SessionSummary, right: SessionSummary): number {
 }
 
 // A session's past events as the history the host shows.
-function pastOf(events: SessionEvent[]): SessionEvent {
+function pastOf(events: SessionEvent[]): Extract<SessionEvent, { type: 'history' }> {
   return { type: 'history', events: events.filter((event) => !UNSHOWN_PAST.has(event.type)) };
 }
 

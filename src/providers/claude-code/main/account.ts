@@ -1,5 +1,9 @@
 import { execFile } from 'node:child_process';
-import type { SDKControlGetUsageResponse, SDKRateLimitInfo } from '@anthropic-ai/claude-agent-sdk';
+import type {
+  SDKControlGetUsageResponse,
+  SDKRateLimitInfo,
+  SDKUsageReport,
+} from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { SignIn, UsageWindow, WindowSpan } from '../../../accounts/shared/accounts';
 import type { ProbeProcess, Probes } from '../../../sessions/main/provider';
@@ -84,6 +88,11 @@ type Limits = NonNullable<SDKControlGetUsageResponse['rate_limits']>;
 type ExperimentalWindow =
   { utilization: number | null; resets_at: string | null } | null | undefined;
 
+function resetTime(iso: string | null): number | null {
+  const time = Date.parse(iso ?? '');
+  return Number.isNaN(time) ? null : time;
+}
+
 // The plan's windows from the SDK's experimental usage call, whose use is in percent and whose reset
 // is an ISO time: five hours, a week, and a week of some models alone. None when the call gives no
 // windows, as when the plan's limits do not apply or Claude Code could not read them.
@@ -93,12 +102,11 @@ export function experimentalWindows(answer: SDKControlGetUsageResponse): UsageWi
   const windows: UsageWindow[] = [];
   const add = (given: ExperimentalWindow, span: WindowSpan, model?: string) => {
     if (given == null) return;
-    const resets = given.resets_at === null ? Number.NaN : Date.parse(given.resets_at);
     windows.push({
       span,
       ...(model === undefined ? {} : { model }),
       used: given.utilization === null ? null : clamp(given.utilization),
-      resetsAt: Number.isNaN(resets) ? null : resets,
+      resetsAt: resetTime(given.resets_at),
     });
   };
   add(limits.five_hour, 'five-hour');
@@ -106,6 +114,24 @@ export function experimentalWindows(answer: SDKControlGetUsageResponse): UsageWi
   add(limits.seven_day_opus, 'week', 'Opus');
   add(limits.seven_day_sonnet, 'week', 'Sonnet');
   for (const scoped of limits.model_scoped ?? []) add(scoped, 'week', scoped.display_name);
+  return windows;
+}
+
+// A /usage reply carries the server's model rows even when the summary has no model_scoped list.
+export function reportedModelWindows(report: SDKUsageReport): UsageWindow[] {
+  const windows: UsageWindow[] = [];
+  for (const row of report.rate_limits?.limits ?? []) {
+    if (row.kind !== 'weekly_scoped') continue;
+    const label = row.scope?.model?.display_name;
+    const model = typeof label === 'string' ? label.trim() : '';
+    if (!model || model.length > 200 || !Number.isFinite(row.percent)) continue;
+    windows.push({
+      span: 'week',
+      model,
+      used: clamp(row.percent),
+      resetsAt: resetTime(row.resets_at),
+    });
+  }
   return windows;
 }
 
@@ -135,6 +161,7 @@ const spans: Record<string, { span: WindowSpan; model?: string } | undefined> = 
   seven_day: { span: 'week' },
   seven_day_opus: { span: 'week', model: 'Opus' },
   seven_day_sonnet: { span: 'week', model: 'Sonnet' },
+  seven_day_overage_included: { span: 'week', model: 'Fable' },
 };
 
 function clamp(percent: number): number {

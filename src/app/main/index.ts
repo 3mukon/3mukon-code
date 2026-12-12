@@ -70,6 +70,10 @@ const CATCH_UP_AFTER_MS = 10_000;
 // own requests, such as the models' lists, are under way (ADR-0017).
 const ACCOUNTS_AFTER_MS = 5_000;
 
+// Smoke tests drive the renderer through Playwright while the Mac stays with the user.
+const backgroundSmoke = !app.isPackaged && app.commandLine.hasSwitch('smoke-background');
+if (backgroundSmoke) app.setActivationPolicy('accessory');
+
 // One copy of the app runs on a data folder at a time: two would share its records and settings and
 // contend for Chrome's one connection, which only one of them can hold. A second copy quits before it
 // starts anything, and the first comes forward. Electron's lock goes by the data folder, so copies on
@@ -324,7 +328,7 @@ void app
     if (!app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), 'resources', 'dock-icon.png'));
     // A window whose editors hold unsaved changes asks before it closes.
     const openWindow = () => {
-      keepUnsavedChanges(createMainWindow(settings.get()), t);
+      keepUnsavedChanges(createMainWindow(settings.get(), backgroundSmoke), t);
     };
     setup.start();
     openWindow();
@@ -351,6 +355,10 @@ void app
         return;
       }
       if (shown.isMinimized()) shown.restore();
+      if (backgroundSmoke) {
+        shown.hide();
+        return;
+      }
       shown.show();
       app.focus({ steal: true });
       shown.focus();

@@ -86,6 +86,42 @@ describe('AccountsPanel', () => {
     expect(screen.queryByRole('meter')).toBeNull();
   });
 
+  it('shows a reported Fable week beside the all-model week and drops it when absent', () => {
+    const given = bridge();
+    const panel = (fable: boolean) => (
+      <AccountsPanel
+        bridge={given}
+        accounts={[
+          {
+            provider: 'claude-code',
+            signIn: { state: 'signed-in', method: 'subscription' },
+            usage: {
+              windows: [
+                { span: 'week', used: 30, resetsAt: null },
+                ...(fable
+                  ? [{ span: 'week' as const, model: 'Fable', used: 84, resetsAt: now + 60_000 }]
+                  : []),
+              ],
+              readAt: now,
+            },
+            resettable: false,
+            reading: false,
+          },
+        ]}
+        onSignIn={vi.fn()}
+      />
+    );
+    const { rerender } = render(panel(true));
+    expect(screen.getByRole('meter', { name: 'Weekly limit' }).getAttribute('aria-valuenow')).toBe(
+      '30',
+    );
+    expect(
+      screen.getByRole('meter', { name: 'Weekly limit · Fable' }).getAttribute('aria-valuenow'),
+    ).toBe('84');
+    rerender(panel(false));
+    expect(screen.queryByText(/Fable/)).toBeNull();
+  });
+
   it('lets long model-group window names expand within a responsive subgrid', () => {
     const account: ProviderAccount = {
       provider: 'antigravity',

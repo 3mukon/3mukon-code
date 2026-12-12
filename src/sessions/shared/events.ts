@@ -227,8 +227,9 @@ export type SessionEvent =
   | ({ type: 'context'; size?: number | null; fallbackUsed?: true } & Omit<SessionContext, 'size'>)
   // A resumed session has replayed its past events; what follows is live.
   | { type: 'replay-finished' }
-  // A session that is not running, as the host read it from its provider's history: its past events,
-  // or none, failed, when they could not be read. A host event, which no provider sends.
+  // A session that is not running, as the host read it from its provider's history, or took it from a
+  // resume's replay where that read failed, with the stored inbox folded in after the provider's
+  // events; a failed read gives only the inbox. A host event, which no provider sends.
   | { type: 'history'; events: SessionEvent[]; failed?: true }
   // The host has resumed a session that was not running, which runs again. A host event, which no
   // provider sends.

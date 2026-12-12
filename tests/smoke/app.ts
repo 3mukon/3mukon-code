@@ -6,6 +6,8 @@ import { _electron as electron, type ElectronApplication, type Page } from '@pla
 import { LOGIN_VARIABLES } from '../login-variables';
 import { providerCopies } from '../provider-copies';
 
+const BACKGROUND = '--smoke-background';
+
 // A throwaway data folder for the app, so that smoke tests never read or change the user's own.
 export function dataFolder(): { path: string; remove: () => void } {
   const path = mkdtempSync(join(tmpdir(), '3mukon-code-smoke-'));
@@ -76,7 +78,7 @@ export function launchWith(data: string, options: LaunchOptions): Promise<Electr
     electron.launch({
       executablePath: options.executablePath,
       args: [
-        ...(options.executablePath ? [] : ['.']),
+        ...(options.executablePath ? [] : ['.', BACKGROUND]),
         `--user-data-dir=${data}`,
         // The providers' CLIs the app runs: copies of the pinned packages' binaries, never the
         // developer's on the PATH (ADR-0039, L-0006).
@@ -124,7 +126,8 @@ async function shielded(launching: Promise<ElectronApplication>): Promise<Electr
         cover.setBounds(window.getBounds());
       };
       const show = () => {
-        if (!live()) return;
+        // A hidden test window needs no visible cover. A cover would intercept real desktop clicks.
+        if (!live() || window.getOpacity() === 0) return;
         follow();
         if (!cover.isVisible()) cover.showInactive();
       };
@@ -160,7 +163,7 @@ async function shielded(launching: Promise<ElectronApplication>): Promise<Electr
 // start, and gives its exit code. Such a copy quits before it opens a window, so it needs no shield.
 export function secondCopy(running: ElectronApplication, data: string): Promise<number | null> {
   return new Promise((resolve, reject) => {
-    const copy = spawn(running.process().spawnfile, ['.', `--user-data-dir=${data}`], {
+    const copy = spawn(running.process().spawnfile, ['.', BACKGROUND, `--user-data-dir=${data}`], {
       env: isolatedEnvironment(data),
       stdio: 'ignore',
     });

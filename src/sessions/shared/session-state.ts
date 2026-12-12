@@ -312,10 +312,18 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
     case 'replay-finished':
       return { ...state, loadingHistory: false };
     case 'history': {
-      // The session as its history leaves it, not running: no turn runs and no request waits.
-      const past = event.events.reduce(applyEvent, state);
+      // The session as its history leaves it, not running: no turn runs and no request waits. A replay
+      // after a failed read places the inbox anew, and keeps the host's own items, such as a failed
+      // resume's error, after it.
+      const base = state.historyFailed ? { ...state, timeline: [] } : state;
+      const past = event.events.reduce(applyEvent, base);
+      const settled = cancelOpenRequests(past, 'session');
+      const local = state.historyFailed
+        ? state.timeline.filter((item) => item.type !== 'inbox')
+        : [];
       return {
-        ...cancelOpenRequests(past, 'session'),
+        ...settled,
+        timeline: local.length ? [...settled.timeline, ...local] : settled.timeline,
         turnRunning: false,
         loadingHistory: false,
         historyFailed: event.failed === true,

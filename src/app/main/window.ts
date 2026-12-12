@@ -14,13 +14,15 @@ export function pageUrl(): string {
 }
 
 // The app's window, whose page starts in the settings given, the language among them.
-export function createMainWindow(settings: AppSettings): BrowserWindow {
+export function createMainWindow(settings: AppSettings, backgroundSmoke: boolean): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 720,
     minHeight: 480,
     show: false,
+    // Restoring a minimized window can order it on screen even if it started hidden.
+    ...(backgroundSmoke ? { opacity: 0, focusable: false, skipTaskbar: true } : {}),
     titleBarStyle: 'hiddenInset',
     // The traffic lights, 14pt tall, 13pt from the top, so that they are centred in the page's 40px
     // title bar, on one line with what the page shows beside them and in the panels' headers; hidden
@@ -33,12 +35,16 @@ export function createMainWindow(settings: AppSettings): BrowserWindow {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      backgroundThrottling: !backgroundSmoke,
       additionalArguments: [settingsSwitch + encodeURIComponent(JSON.stringify(settings))],
     },
   });
-  window.once('ready-to-show', () => {
-    window.show();
-  });
+  if (backgroundSmoke) window.setIgnoreMouseEvents(true);
+  else {
+    window.once('ready-to-show', () => {
+      window.show();
+    });
+  }
 
   // The window only ever shows the app's own page: it opens no other windows and navigates nowhere
   // else, and web links go to the default browser instead.

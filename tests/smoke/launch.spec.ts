@@ -19,6 +19,16 @@ test('the app opens its window on the built page, without Node.js and sandboxed'
       return app.getAppMetrics().find((metric) => metric.pid === pid)?.sandboxed;
     });
     expect(sandboxed).toBe(true);
+    const desktop = await electronApp.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      if (!window) throw new Error('No test window.');
+      return {
+        visible: window.isVisible(),
+        focused: window.isFocused(),
+        cover: window.getChildWindows().some((child) => child.isVisible()),
+      };
+    });
+    expect(desktop).toEqual({ visible: false, focused: false, cover: false });
   });
 });
 
@@ -428,7 +438,7 @@ test('the UI is in Simplified Chinese when the app runs in that language', async
   }, '--lang=zh-CN');
 });
 
-test('a second copy on the same data folder quits before opening a window, and the first comes forward', async () => {
+test('a second copy on the same data folder quits before opening a window, and the first restores its window out of sight', async () => {
   const data = dataFolder();
   const app = await launch(data.path);
   const minimized = () =>
@@ -445,6 +455,11 @@ test('a second copy on the same data folder quits before opening a window, and t
     expect(await secondCopy(app, data.path)).toBe(0);
     // The first copy's one window is back, and no other opened.
     await expect.poll(minimized).toEqual([false]);
+    expect(
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map((window) => [window.isVisible(), window.isFocused()]),
+      ),
+    ).toEqual([[false, false]]);
   } finally {
     await app.close();
     data.remove();

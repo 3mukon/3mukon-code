@@ -51,19 +51,17 @@ function sessionCalls() {
   };
 }
 
-// The past of a fake session: the user's first message, among the settings it reported.
-const pastEvents: SessionEvent[] = [
-  { type: 'mode', mode: 'auto' },
-  { type: 'message', id: 'm1', role: 'user', text: 'Fix the build' },
-  { type: 'settings', model: 'sonnet' },
-];
-
 // A provider whose sessions the test drives: it reports the sandbox while starting; resuming, it
 // replays the session's past and then reports the mode and the settings it was given, as the
 // adapters do; its sessions report that they closed as they close, and, where they echo, a message
 // sent to them at once, with the turn it starts, as the adapters do. Each session's listener and
 // calls go to the test.
 function fakeProvider(id: ProviderId, fail = false, echo = false) {
+  const pastEvents: SessionEvent[] = [
+    { type: 'mode', mode: 'auto' },
+    { type: 'message', id: 'm1', role: 'user', text: 'Fix the build' },
+    { type: 'settings', model: 'sonnet' },
+  ];
   const listeners: SessionEventListener[] = [];
   const sessions: ReturnType<typeof sessionCalls>[] = [];
   const closed: string[] = [];
@@ -133,7 +131,7 @@ function fakeProvider(id: ProviderId, fail = false, echo = false) {
     listModels,
     close: () => Promise.resolve(),
   };
-  return { provider, listeners, sessions, closed, resumed, listModels, history };
+  return { provider, listeners, sessions, closed, resumed, listModels, history, pastEvents };
 }
 
 // The sessions the app keeps, in memory, beginning with these, and every list of them saved.
@@ -1649,6 +1647,91 @@ describe('SessionHost coordination', () => {
     await host.closeAll();
   });
 
+  it('places visible notices in the recovered conversation when a failed history read is followed by a replay', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const claude = fakeProvider('claude-code');
+    claude.history.mockRejectedValue(new Error('offline'));
+    const seen = { id: 'seen', from: 'c', fromTitle: 'Review', summary: 'Ready', sentAt: 1 };
+    claude.pastEvents.push(
+      { type: 'inbox', notices: [seen] },
+      { type: 'message', id: 'a1', role: 'agent', text: 'Started' },
+      { type: 'message', id: 'u2', role: 'user', text: 'Next' },
+    );
+    const message = { ...seen, to: 'kept', body: 'Details', toldAt: 2 };
+    const inboxes = new SessionInboxes(
+      memoryInboxStorage([
+        { ...message, readAt: 3 },
+        { ...message, id: 'listed', sentAt: 4, toldAt: 5, after: ['live', 'a1'] },
+        { ...message, id: 'late', sentAt: 6, toldAt: 7 },
+      ]),
+    );
+    const host = new SessionHost(
+      [claude.provider],
+      memoryRecords([kept()]).records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    host.snapshot('kept');
+    await settle();
+    expect(host.snapshot('kept')?.state).toMatchObject({
+      historyFailed: true,
+      timeline: [
+        {
+          type: 'inbox',
+          notices: [{ id: 'seen', status: 'read' }, { id: 'listed' }, { id: 'late' }],
+        },
+      ],
+    });
+    await host.resume('kept', keptSettings);
+    expect(host.snapshot('kept')?.state.timeline).toMatchObject([
+      { type: 'message', id: 'm1' },
+      { type: 'inbox', notices: [{ id: 'seen', status: 'read' }] },
+      { type: 'message', id: 'a1' },
+      { type: 'inbox', notices: [{ id: 'listed', status: 'told' }] },
+      { type: 'message', id: 'u2' },
+      { type: 'inbox', notices: [{ id: 'late', status: 'told' }] },
+    ]);
+    await host.closeAll();
+  });
+
+  it('puts a message that arrives while the history could not be read after the replayed conversation', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const claude = fakeProvider('claude-code');
+    claude.history.mockRejectedValue(new Error('offline'));
+    const seen = { id: 'seen', from: 'c', fromTitle: 'Review', summary: 'Ready', sentAt: 1 };
+    claude.pastEvents.push(
+      { type: 'inbox', notices: [seen] },
+      { type: 'message', id: 'a1', role: 'agent', text: 'Started' },
+    );
+    const inboxes = new SessionInboxes(
+      memoryInboxStorage([{ ...seen, to: 'kept', body: 'Details', toldAt: 2 }]),
+    );
+    const host = new SessionHost(
+      [claude.provider],
+      memoryRecords([kept()]).records,
+      memoryTextStorage(),
+      undefined,
+      inboxes,
+    );
+    host.snapshot('kept');
+    await settle();
+    const sender = await host.start('claude-code', { cwd: folder('web') });
+    // The timeline holds only the earlier notice, so it names nothing the message followed.
+    const fresh = host.coordinator().send(sender, 'kept', 'Fresh', 'More details');
+    expect(inboxes.get('kept', fresh.id)?.after).toBeUndefined();
+    // The message resumes the session, whose replay stands in for the history.
+    await vi.waitFor(() => {
+      expect(host.snapshot('kept')?.state.timeline).toMatchObject([
+        { type: 'message', id: 'm1' },
+        { type: 'inbox', notices: [{ id: 'seen' }] },
+        { type: 'message', id: 'a1' },
+        { type: 'inbox', notices: [{ id: fresh.id, status: 'told' }] },
+      ]);
+    });
+    await host.closeAll();
+  });
+
   it('restores a message its history does not give where its notice first stood, after the nearest item it followed that the history has', async () => {
     const message = {
       from: 'c',
@@ -1770,6 +1853,38 @@ describe('SessionHost coordination', () => {
 });
 
 describe('SessionHost history', () => {
+  it('shows every context count but saves it with other changes, at turn end and on close', async () => {
+    const claude = fakeProvider('claude-code');
+    const { records, saved } = memoryRecords();
+    const host = new SessionHost([claude.provider], records);
+    const id = await host.start('claude-code', { cwd: folder('web') });
+    const emit = claude.listeners[0];
+    if (!emit) throw new Error('no session');
+    emit({ type: 'context', used: 100, size: 200_000, estimatedSize: true });
+    emit({ type: 'context', used: 100, size: 200_000 });
+    expect(saved).toHaveLength(3);
+    expect(records.get(id)?.context).toEqual({ used: 100, size: 200_000 });
+    emit({ type: 'context', used: 100 });
+    emit({ type: 'turn-started' });
+    for (const used of [200, 300, 400]) {
+      emit({ type: 'context', used });
+      emit({ type: 'message-delta', role: 'agent', id: 'reply', text: 'more' });
+      expect(host.snapshot(id)?.state.context?.used).toBe(used);
+    }
+    expect(saved).toHaveLength(3);
+    emit({ type: 'title', title: 'Build fixes' });
+    expect(records.get(id)).toMatchObject({ title: 'Build fixes', context: { used: 400 } });
+    emit({ type: 'context', used: 500 });
+    emit({ type: 'turn-ended', outcome: 'completed' });
+    expect(records.get(id)?.context?.used).toBe(500);
+    expect(saved).toHaveLength(5);
+    emit({ type: 'turn-started' });
+    emit({ type: 'context', used: 600 });
+    await host.closeAll();
+    expect(records.get(id)?.context?.used).toBe(600);
+    expect(saved).toHaveLength(6);
+  });
+
   it('keeps each session it starts, with its title, its latest activity, the context it takes and the settings it has now, for later runs', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(5_000);

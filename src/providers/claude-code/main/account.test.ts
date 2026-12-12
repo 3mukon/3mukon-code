@@ -63,6 +63,9 @@ describe('Claude Code’s account', () => {
     expect(eventWindows({ status: 'rejected', rateLimitType: 'five_hour' })).toEqual([
       { span: 'five-hour', used: 100, resetsAt: null },
     ]);
+    expect(
+      eventWindows({ status: 'rejected', rateLimitType: 'seven_day_overage_included' }),
+    ).toEqual([{ span: 'week', model: 'Fable', used: 100, resetsAt: null }]);
     expect(eventWindows({ status: 'allowed', rateLimitType: 'overage', utilization: 0.1 })).toEqual(
       [],
     );
