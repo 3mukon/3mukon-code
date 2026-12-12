@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderId } from '../../sessions/shared/events';
 import { Gauge } from '../../ui/renderer/icons';
@@ -145,6 +145,7 @@ const ROW_TEXT = 'min-w-0';
 function Usage({ account, now }: { account: ProviderAccount; now: number }) {
   const { t, i18n } = useTranslation();
   const { usage, usageProblem } = account;
+  const windows = useMemo(() => (usage ? orderWindows(usage.windows) : []), [usage]);
   const provider = t(`providers.${account.provider}`);
   if (usage === undefined) {
     const label = t('accounts.window.other');
@@ -163,7 +164,7 @@ function Usage({ account, now }: { account: ProviderAccount; now: number }) {
   return (
     <div className="mt-2">
       <ul className={LIST}>
-        {orderWindows(usage.windows).map((window) => (
+        {windows.map((window) => (
           <WindowRow
             key={`${String(window.span)}\n${window.model ?? ''}`}
             window={window}

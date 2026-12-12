@@ -2106,6 +2106,45 @@ describe('SessionHost history', () => {
     expect(saved).toEqual([]);
   });
 
+  it.each([
+    ['opus', null],
+    [null, 'opus'],
+  ] as const)(
+    'drops the old measurement when resuming from %s to %s before models arrive',
+    async (before, model) => {
+      const claude = fakeProvider('claude-code');
+      const context = { used: 75_000, size: 400_000 };
+      const { records } = memoryRecords([kept({ model: before, context })]);
+      const host = new SessionHost([claude.provider], records);
+      await host.resume('kept', { ...keptSettings, model });
+      const emit = claude.listeners[0];
+      emit?.({
+        type: 'models',
+        models: [
+          { id: 'sonnet', label: 'Sonnet', default: true, efforts: [] },
+          { id: 'opus', label: 'Opus', efforts: [] },
+        ],
+      });
+      const estimate = { used: 1200, size: 200_000, estimatedSize: true } as const;
+      emit?.({ type: 'context', ...estimate, fallbackUsed: true });
+      expect(host.snapshot('kept')?.state.context).toEqual(estimate);
+      expect(records.get('kept')?.context).toEqual(estimate);
+    },
+  );
+
+  it('keeps a measured window when the provider resolves the same default on resume', async () => {
+    const claude = fakeProvider('claude-code');
+    const context = { used: 75_000, size: 400_000 };
+    const { records } = memoryRecords([kept({ model: null, context })]);
+    const host = new SessionHost([claude.provider], records);
+    await host.resume('kept', { ...keptSettings, model: null });
+    const emit = claude.listeners[0];
+    emit?.({ type: 'settings', model: 'sonnet' });
+    emit?.({ type: 'context', used: 1200, size: 200_000, estimatedSize: true, fallbackUsed: true });
+    expect(host.snapshot('kept')?.state.context).toEqual(context);
+    expect(records.get('kept')?.context).toEqual(context);
+  });
+
   it('reads a session’s history ahead of its first snapshot, once, without showing the session', async () => {
     const claude = fakeProvider('claude-code');
     const { records } = memoryRecords([

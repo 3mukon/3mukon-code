@@ -99,11 +99,18 @@ export interface SessionState {
   sandbox?: SandboxLevel;
   // The models the session can switch to, once the provider has listed them.
   models?: ModelOption[];
+  modelsGateway?: string | null;
   // How much of the model's context window the conversation takes, once the provider has said.
   context?: SessionContext;
   // The provider retries a request to the model that failed, until the agent goes on, with output, an
   // approval or a question, or the turn or the session ends.
   retrying?: Retrying;
+}
+
+// A replacement gateway reports its settings before its list. The last list still
+// belongs to the gateway that reported it.
+export function sessionModels(state: SessionState): ModelOption[] | undefined {
+  return (state.modelsGateway ?? null) === (state.gateway ?? null) ? state.models : undefined;
 }
 
 export function initialSessionState(loadingHistory = false): SessionState {
@@ -271,20 +278,20 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
     case 'mode':
       return { ...state, mode: event.mode };
     case 'settings': {
-      const defaultModel = state.models?.find((model) => model.default)?.id;
+      const defaultModel = sessionModels(state)?.find((model) => model.default)?.id;
       const priorModel = state.model ?? defaultModel;
       const nextModel = event.model ?? defaultModel;
-      const changed =
-        (event.model !== undefined &&
-          priorModel !== undefined &&
-          nextModel !== undefined &&
-          priorModel !== nextModel) ||
-        (event.gateway !== undefined &&
-          state.gateway !== undefined &&
-          event.gateway !== state.gateway);
+      const gatewayChanged =
+        event.gateway !== undefined &&
+        state.gateway !== undefined &&
+        event.gateway !== state.gateway;
+      const modelChanged =
+        event.model !== undefined && priorModel !== undefined && priorModel !== nextModel;
       return {
         ...state,
-        ...(changed && state.context ? { context: { used: null, size: null } } : {}),
+        ...((modelChanged || gatewayChanged) && state.context
+          ? { context: { used: null, size: null } }
+          : {}),
         ...(event.gateway === undefined ? {} : { gateway: event.gateway }),
         ...(event.model === undefined ? {} : { model: event.model }),
         ...(event.effort === undefined ? {} : { effort: event.effort }),
@@ -292,8 +299,10 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
       };
     }
     case 'models':
-      return { ...state, models: event.models };
+      return { ...state, models: event.models, modelsGateway: state.gateway ?? null };
     case 'context': {
+      if (event.used === null && event.size === null)
+        return { ...state, context: { used: null, size: null } };
       const previous = state.context;
       // Counts and windows have independent sources: a fresh count may come with a catalog window.
       const keepWindow =

@@ -593,6 +593,40 @@ describe('SessionPage', () => {
     ]);
   });
 
+  it.each([
+    ['custom', 'high'],
+    ['sol', 'xhigh'],
+  ])('keeps %s and %s when only the general catalog is available', async (model, effort) => {
+    const { bridge } = fakeBridge();
+    const saved = {
+      provider: 'codex-cli',
+      gateway: null,
+      model,
+      effort,
+      sandbox: 'read-only',
+    } as const;
+    bridge.providers.mockResolvedValue(['codex-cli']);
+    bridge.choices.mockResolvedValue({ folders: { '/Users/me/web': saved }, dayRoot: '/other' });
+    bridge.models.mockImplementation((_provider, _gateway, folder) =>
+      folder === null ? Promise.resolve(MODELS) : Promise.reject(new Error('offline')),
+    );
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    preloadOffers(bridge);
+    await settle();
+    render(page(bridge));
+    await settle();
+    expect(chooser('Model').value).toBe(model === 'sol' ? '' : model);
+    expect(chooser('Reasoning effort').value).toBe(effort);
+    fireEvent.pointerDown(chooser('Model'));
+    await settle();
+    expect(bridge.models.mock.calls.filter((call) => call[2] === '/Users/me/web')).toHaveLength(2);
+    fireEvent.change(composer(), { target: { value: 'Go' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    await settle();
+    expect(bridge.start.mock.calls[0]?.[0]).toMatchObject(saved);
+    expect(bridge.rememberChoice).toHaveBeenCalledWith('/Users/me/web', saved);
+  });
+
   it('lets a remembered model or effort that is no longer offered give way to the default', async () => {
     const { bridge } = fakeBridge();
     bridge.models.mockResolvedValue(MODELS);
@@ -820,6 +854,54 @@ describe('SessionPage', () => {
     choose('Sandbox', 'read-only');
     expect(bridge.setSandbox.mock.calls).toEqual([['s1', 'read-only']]);
     expect(onStarted).not.toHaveBeenCalled();
+  });
+
+  it('shows another session’s models without letting them replace a closed session’s choices', async () => {
+    const { bridge } = fakeBridge();
+    const saved = { model: 'project-model', effort: 'xhigh' };
+    bridge.providers.mockResolvedValue(['codex-cli']);
+    bridge.models.mockRejectedValue(new Error('offline'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    bridge.snapshot.mockImplementation((id) =>
+      Promise.resolve({
+        seq: 1,
+        state: {
+          ...initialSessionState(),
+          gateway: null,
+          ...(id === 'closed' ? { closed: true, ...saved } : { models: MODELS, model: 'sol' }),
+        },
+      }),
+    );
+    const show = (id: string) => (
+      <SessionPage
+        bridge={bridge}
+        sessionId={id}
+        folder={`/${id}`}
+        summary={{
+          id,
+          sessionId: id,
+          provider: 'codex-cli',
+          cwd: `/${id}`,
+          title: id,
+          activeAt: 1,
+          status: id === 'closed' ? 'closed' : 'idle',
+        }}
+        onStarted={vi.fn()}
+      />
+    );
+    render(show('closed'));
+    await settle();
+    expect(chooser('Model').value).toBe(saved.model);
+    const running = render(show('running'));
+    await settle();
+    running.unmount();
+    expect(options('Model')).toContainEqual(['luna', 'Luna']);
+    expect(chooser('Model').value).toBe(saved.model);
+    fireEvent.change(composer(), { target: { value: 'Resume' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    await settle();
+    expect(bridge.resume.mock.calls[0]?.[1]).toMatchObject(saved);
+    expect(bridge.rememberChoice.mock.calls[0]?.[1]).toMatchObject(saved);
   });
 
   it('keeps a closed session’s saved model when listing models fails, resumes with it, and recovers when signed in or opened', async () => {

@@ -770,6 +770,7 @@ class CodexSession implements ProviderSession {
     { request: CodexRequest; resolve: (result: unknown) => void }
   >();
   private turnRunning = false;
+  // Keep the last id between turns so older notifications cannot replace its reading.
   private turnId: string | null = null;
   // The turn/start under way, which a message during the turn waits for to learn the turn's id.
   private starting: Promise<void> | null = null;
@@ -1050,6 +1051,7 @@ class CodexSession implements ProviderSession {
     this.rpc = rpc;
     this.generation = generation;
     this.threadId = response.thread.id;
+    this.turnId = null;
     this.effectiveModel = response.model;
     this.firstParty = response.modelProvider === 'openai' && this.settings.gateway === null;
     const granted = sandboxLevel(response.sandbox) ?? requested;
@@ -1218,16 +1220,26 @@ class CodexSession implements ProviderSession {
   }
 
   private notification(method: string, params: unknown): void {
-    if (
-      method === 'model/rerouted' &&
-      (params as ModelReroutedNotification).threadId !== this.threadId
-    )
-      return;
-    if (method === 'thread/tokenUsage/updated') {
-      const { threadId, turnId } = params as ThreadTokenUsageUpdatedNotification;
-      if (threadId !== this.threadId || (this.turnId !== null && turnId !== this.turnId)) return;
-      // A new selection takes effect on the next turn. Late usage of the old model still belongs to it.
+    if (method === 'model/rerouted' || method === 'thread/tokenUsage/updated') {
+      const { threadId, turnId } = params as
+        ModelReroutedNotification | ThreadTokenUsageUpdatedNotification;
+      if (threadId !== this.threadId) return;
+      // The first updates can race the turn/start reply. Wait for its id before accepting
+      // them, and discard them if the request failed or the connection has since changed.
+      if (this.starting) {
+        const generation = this.generation;
+        void this.starting.then(() => {
+          if (!this.closed && generation === this.generation && this.turnId === turnId)
+            this.notification(method, params);
+        });
+        return;
+      }
+      if (this.turnId !== null && turnId !== this.turnId) return;
+      if (method === 'model/rerouted' && this.turnId !== null && !this.turnRunning) return;
+      // A new selection takes effect on the next turn. A reroute still changes what the
+      // current turn can do, but its model and usage cannot replace the pending choice.
       if (
+        method === 'thread/tokenUsage/updated' &&
         this.modelChanged &&
         (this.settings.model ?? defaultModel(this.models, this.defaults)) !== this.effectiveModel
       )
@@ -1344,6 +1356,7 @@ class CodexSession implements ProviderSession {
   }
 
   private announceTurn(): void {
+    this.turnId = null;
     this.turnRunning = true;
     this.onEvent({ type: 'turn-started' });
   }
@@ -1483,10 +1496,10 @@ class CodexSession implements ProviderSession {
     if (event.type === 'settings' && typeof event.model === 'string') {
       this.effectiveModel = event.model;
       this.reportAvailability();
+      if (this.modelChanged && this.turnId !== null) return;
     }
     if (event.type === 'turn-ended') {
       this.turnRunning = false;
-      this.turnId = null;
     }
     this.onEvent(event);
     if (event.type === 'settings' && typeof event.model === 'string')

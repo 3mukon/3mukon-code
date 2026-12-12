@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { ModelOption, ProviderId } from '../shared/events';
 import { choiceIn, withChoice } from '../shared/folders';
-import type { FolderChoices, RememberedChoice, SessionsBridge } from '../shared/sessions';
+import {
+  modelsKey,
+  type FolderChoices,
+  type RememberedChoice,
+  type SessionsBridge,
+} from '../shared/sessions';
 
 // What session pages offer to choose from: the providers, each provider's gateways, and the models
 // of each provider through each gateway, without a folder and in each folder a new page opens in,
@@ -11,34 +16,17 @@ import type { FolderChoices, RememberedChoice, SessionsBridge } from '../shared/
 interface Lists {
   providers?: ProviderId[];
   gateways: Partial<Record<ProviderId, string[]>>;
-  // A failed initial listing stays distinct from a successful empty catalog, so a fallback that
-  // finishes later can still be shown.
-  models: Partial<Record<string, ModelOption[] | null>>;
+  models: Partial<Record<string, ModelList>>;
   remembered?: FolderChoices;
 }
 
+// A refresh can fail while the last answer is still useful for the menu.
+type ModelList =
+  | { status: 'loading' | 'failed'; models: ModelOption[] | undefined }
+  | { status: 'ready' | 'session'; models: ModelOption[] };
+
 const NONE: string[] = [];
 const NO_MODELS: ModelOption[] = [];
-
-function modelsKey(provider: ProviderId, gateway: string | null, folder: string | null): string {
-  return `${provider}\n${gateway ?? ''}\n${folder ?? ''}`;
-}
-
-// The models a page in the folder shows: those found there, or else, until they come, those found
-// without a folder. Keeps a failed lookup distinct from a successful empty catalog.
-function shownModels(
-  lists: Lists,
-  provider: ProviderId,
-  gateway: string | null,
-  folder: string | null,
-): { models?: ModelOption[]; failed: boolean } {
-  const own = lists.models[modelsKey(provider, gateway, folder)];
-  const fallback = folder === null ? undefined : lists.models[modelsKey(provider, gateway, null)];
-  if (own !== undefined && own !== null) return { models: own, failed: false };
-  if (fallback !== undefined && fallback !== null) return { models: fallback, failed: false };
-  if (own === null || fallback === null) return { models: NO_MODELS, failed: true };
-  return { failed: false };
-}
 
 // The lists one window's session pages share, so that a page opened after they came has them as it
 // first shows. Once the providers are known, each one's gateways and the models of its own
@@ -123,40 +111,36 @@ class Offers {
     fresh: boolean,
   ): void {
     const key = modelsKey(provider, gateway, folder);
-    const asked = `models\n${key}`;
-    if (fresh) this.kept.delete(asked);
+    const prior = this.lists.models[key];
+    if (prior && (prior.status === 'loading' || (!fresh && prior.status !== 'failed'))) return;
+    this.setModels(key, { status: 'loading', models: prior?.models });
     this.ask<ModelOption[] | undefined>(
-      asked,
-      true,
+      key,
+      false,
       () => this.bridge.models(provider, gateway, folder, fresh),
-      (lists, models) =>
-        models === undefined && shownModels(lists, provider, gateway, folder).models !== undefined
-          ? lists
-          : { ...lists, models: { ...lists.models, [key]: models ?? null } },
+      (lists, models) => {
+        const current = lists.models[key];
+        if (current?.status === 'session' && !models?.length) return lists;
+        const answer: ModelList =
+          models === undefined
+            ? { status: 'failed', models: current?.models }
+            : { status: 'ready', models };
+        return { ...lists, models: { ...lists.models, [key]: answer } };
+      },
       undefined,
     );
   }
 
-  // Retries a model listing that failed, leaving a kept (including successful empty) list alone.
-  reloadModels(
-    provider: ProviderId,
-    gateway: string | null,
-    folder: string | null,
-    fresh: boolean,
-  ): void {
-    const key = modelsKey(provider, gateway, folder);
-    if (this.kept.has(`models\n${key}`)) return;
-    this.loadModels(provider, gateway, folder, fresh);
+  private setModels(key: string, list: ModelList): void {
+    this.update((lists) => ({ ...lists, models: { ...lists.models, [key]: list } }));
   }
 
   // Seeds the general model list from a running session's catalog when none is held yet.
   seedModels(provider: ProviderId, gateway: string | null, models: ModelOption[]): void {
     if (models.length === 0) return;
     const key = modelsKey(provider, gateway, null);
-    const existing = this.lists.models[key];
-    if (existing !== undefined && existing !== null && existing.length > 0) return;
-    this.kept.add(`models\n${key}`);
-    this.update((lists) => ({ ...lists, models: { ...lists.models, [key]: models } }));
+    if (this.lists.models[key]?.models?.length) return;
+    this.setModels(key, { status: 'session', models });
   }
 
   // Asks for a list unless it is being asked for, or kept from an earlier answer; a failed answer
@@ -274,11 +258,16 @@ export function useOffers(
   gateway: string | null,
   folder: string | null,
   fresh: boolean,
+  {
+    signedIn,
+    sessionModels,
+  }: { signedIn?: boolean; sessionModels?: ModelOption[] | undefined } = {},
 ): {
   providers?: ProviderId[];
   gateways: string[];
   models?: ModelOption[];
   modelsFailed: boolean;
+  canValidateChoice: boolean;
   reloadModels: () => void;
 } {
   const offers = offersOf(bridge);
@@ -289,18 +278,40 @@ export function useOffers(
   useEffect(() => {
     offers.loadGateways(provider);
   }, [offers, provider]);
+  const live = sessionModels?.length ? sessionModels : undefined;
+  useEffect(() => {
+    if (live) seedModels(bridge, provider, gateway, live);
+  }, [bridge, provider, gateway, live]);
   useEffect(() => {
     offers.loadModels(provider, gateway, folder, fresh);
   }, [offers, provider, gateway, folder, fresh]);
+  const key = modelsKey(provider, gateway, folder);
+  const own = lists.models[key];
+  const fallback = folder === null ? undefined : lists.models[modelsKey(provider, gateway, null)];
+  const modelsFailed = !live && own?.status === 'failed';
+  const models = live ?? own?.models ?? fallback?.models ?? (modelsFailed ? NO_MODELS : undefined);
   const reloadModels = useCallback(() => {
-    offers.reloadModels(provider, gateway, folder, fresh);
-  }, [offers, provider, gateway, folder, fresh]);
-  const { models, failed: modelsFailed } = shownModels(lists, provider, gateway, folder);
+    if (offers.current().models[key]?.status === 'failed') {
+      offers.loadModels(provider, gateway, folder, fresh);
+    }
+  }, [offers, key, provider, gateway, folder, fresh]);
+  // A startup lookup can fail before sign-in settles. Try once for this scope, even when
+  // the menu already has suggestions from another scope.
+  const retried = useRef<string | null>(null);
+  useEffect(() => {
+    if (!signedIn || own?.status === 'ready') retried.current = null;
+    else if (modelsFailed && retried.current !== key) {
+      retried.current = key;
+      reloadModels();
+    }
+  }, [signedIn, own?.status, modelsFailed, key, reloadModels]);
   return {
     ...(lists.providers === undefined ? {} : { providers: lists.providers }),
     gateways: lists.gateways[provider] ?? NONE,
     ...(models === undefined ? {} : { models }),
     modelsFailed,
+    // Only a non-empty answer for the folder can rule out a saved model or effort.
+    canValidateChoice: !live && folder !== null && own?.status === 'ready' && own.models.length > 0,
     reloadModels,
   };
 }

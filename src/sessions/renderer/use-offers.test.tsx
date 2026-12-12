@@ -200,9 +200,36 @@ describe('useOffers', () => {
       });
       await settle();
       expect(page.result.current.models).toEqual(opus);
+      expect(page.result.current.modelsFailed).toBe(true);
+      expect(page.result.current.canValidateChoice).toBe(false);
     } finally {
       log.mockRestore();
     }
+  });
+
+  it('uses a previous folder list for display only while refreshing and after failure, until a retry succeeds', async () => {
+    const { bridge, calls } = fakeBridge();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const useFolder = () => useOffers(bridge, 'claude-code', null, '/work', true);
+    const first = renderHook(useFolder);
+    await settle();
+    expect(first.result.current.canValidateChoice).toBe(true);
+    first.unmount();
+    const refresh = pendingModels();
+    calls.models.mockReturnValueOnce(refresh.promise);
+    const next = renderHook(useFolder);
+    expect(next.result.current.models).toEqual(opus);
+    expect(next.result.current.canValidateChoice).toBe(false);
+    refresh.reject(new Error('offline'));
+    await settle();
+    expect(next.result.current.models).toEqual(opus);
+    expect(next.result.current.modelsFailed).toBe(true);
+    expect(next.result.current.canValidateChoice).toBe(false);
+    act(() => {
+      next.result.current.reloadModels();
+    });
+    await settle();
+    expect(next.result.current.canValidateChoice).toBe(true);
   });
 
   it('keeps a successful empty folder list when the fallback arrives later', async () => {

@@ -73,16 +73,19 @@ export function usageStorage(folder: string): UsageStorage {
 
 function usageOf(stored: z.infer<typeof storedUsage>): Usage {
   return {
-    windows: orderWindows(
-      stored.windows.map(({ model, remaining, ...window }) => ({
-        ...window,
-        ...(model === undefined ? {} : { model }),
-        ...(remaining === undefined ? {} : { remaining }),
-      })),
-    ),
+    windows: stored.windows.map(({ model, remaining, ...window }) => ({
+      ...window,
+      ...(model === undefined ? {} : { model }),
+      ...(remaining === undefined ? {} : { remaining }),
+    })),
     ...(stored.resets === undefined ? {} : { resets: stored.resets }),
     readAt: stored.readAt,
   };
+}
+
+// Apply the same ordering to restored, refreshed and merged readings.
+function orderedUsage(usage: Usage): Usage {
+  return { ...usage, windows: orderWindows(usage.windows) };
 }
 
 // What the accounts ask the user, in the window that asked.
@@ -149,10 +152,7 @@ export class Accounts {
     const kept = storage.load();
     this.held = sources.map((source) => {
       const keptUsage = kept[source.id];
-      const usage =
-        keptUsage === undefined
-          ? undefined
-          : { ...keptUsage, windows: orderWindows(keptUsage.windows) };
+      const usage = keptUsage === undefined ? undefined : orderedUsage(keptUsage);
       const install = installs.find((candidate) => candidate.provider === source.id);
       return {
         source,
@@ -315,13 +315,7 @@ export class Accounts {
     held.signIn = read.signIn;
     const subscribed = read.signIn.state === 'signed-in' && read.signIn.method === 'subscription';
     if (read.usage !== undefined) {
-      held.usage = {
-        ...read.usage,
-        windows: orderWindows(read.usage.windows),
-        readAt: this.timers.now(),
-      };
-      delete held.usageProblem;
-      this.save();
+      this.keepUsage(held, read.usage);
     } else if (read.usageProblem !== undefined) {
       held.usageProblem = read.usageProblem;
     } else if (!subscribed && read.signIn.state !== 'unknown') {
@@ -348,14 +342,14 @@ export class Accounts {
       else windows[same] = window;
     }
     const resets = news.resets ?? held.usage?.resets;
-    delete held.usageProblem;
-    held.usage = {
-      windows: orderWindows(windows),
-      ...(resets === undefined ? {} : { resets }),
-      readAt: this.timers.now(),
-    };
-    this.save();
+    this.keepUsage(held, { windows, ...(resets === undefined ? {} : { resets }) });
     this.changed();
+  }
+
+  private keepUsage(held: Held, usage: Omit<Usage, 'readAt'>): void {
+    delete held.usageProblem;
+    held.usage = orderedUsage({ ...usage, readAt: this.timers.now() });
+    this.save();
   }
 
   private save(): void {

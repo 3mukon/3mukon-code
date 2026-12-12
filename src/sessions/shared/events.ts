@@ -223,7 +223,7 @@ export type SessionEvent =
   | { type: 'models'; models: ModelOption[] }
   // How many tokens of the model's context window the conversation takes, and the window's size when
   // the provider says. Occupancy-only updates omit size to keep the last window. A null count
-  // supplies only capacity, and an explicit null size means the window is unknown.
+  // supplies only capacity. Explicit nulls for both clear a previous selection's reading.
   | ({ type: 'context'; size?: number | null; fallbackUsed?: true } & Omit<SessionContext, 'size'>)
   // A resumed session has replayed its past events; what follows is live.
   | { type: 'replay-finished' }

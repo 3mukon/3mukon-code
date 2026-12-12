@@ -88,9 +88,9 @@ const SPAN_MINUTES: Record<Exclude<WindowSpan, number>, number> = {
 };
 
 function spanOrder(span: WindowSpan | null): number {
-  if (span === null) return Number.POSITIVE_INFINITY;
+  if (span === null) return Number.MAX_VALUE;
   if (typeof span === 'number') {
-    return Number.isFinite(span) ? span : Number.POSITIVE_INFINITY;
+    return Number.isFinite(span) ? span : Number.MAX_VALUE;
   }
   return SPAN_MINUTES[span];
 }
@@ -99,30 +99,20 @@ function spanOrder(span: WindowSpan | null): number {
 // each model group in first-seen order, and within each group shorter spans before longer ones
 // (such as five-hour before weekly), with unknown spans last.
 export function orderWindows(windows: readonly UsageWindow[]): UsageWindow[] {
-  const groups = new Map<string, number>();
-  const groupOf = (model: string | undefined): number => {
-    if (model === undefined) return 0;
-    let index = groups.get(model);
-    if (index === undefined) {
-      index = groups.size + 1;
-      groups.set(model, index);
-    }
-    return index;
-  };
-  return windows
-    .map((window, index) => ({
-      window,
-      group: groupOf(window.model),
-      span: spanOrder(window.span),
-      index,
-    }))
-    .sort(
-      (a, b) =>
-        a.group - b.group ||
-        (a.span === b.span ? 0 : a.span < b.span ? -1 : 1) ||
-        a.index - b.index,
-    )
-    .map(({ window }) => window);
+  const groups = new Map<string | undefined, number>([[undefined, 0]]);
+  for (const { model } of windows) {
+    if (!groups.has(model)) groups.set(model, groups.size);
+  }
+  const compare = (a: UsageWindow, b: UsageWindow) =>
+    (groups.get(a.model) ?? 0) - (groups.get(b.model) ?? 0) ||
+    spanOrder(a.span) - spanOrder(b.span);
+  // Accounts normally hands the panel an ordered list. Keep ties in the provider's order.
+  return windows.some((window, index) => {
+    const previous = windows[index - 1];
+    return previous !== undefined && compare(previous, window) > 0;
+  })
+    ? windows.toSorted(compare)
+    : [...windows];
 }
 
 // The window most used, where one is used at least that much; for the session pages' notice.

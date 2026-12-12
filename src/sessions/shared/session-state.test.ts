@@ -4,6 +4,7 @@ import {
   applyEvent,
   initialSessionState,
   openRequests,
+  sessionModels,
   sessionStatus,
   timelineAnchors,
   type SessionState,
@@ -79,6 +80,29 @@ describe('applyEvent', () => {
       used: 9000,
       size: 400_000,
     });
+  });
+
+  it('retires the old gateway’s catalog as soon as the new gateway takes over', () => {
+    const before = fold([
+      { type: 'settings', gateway: 'work' },
+      { type: 'models', models: [{ id: 'project', label: 'Project', efforts: [] }] },
+      { type: 'context', used: 500, size: 50_000 },
+    ]);
+    const after = applyEvent(before, { type: 'settings', gateway: null });
+    expect(sessionModels(after)).toBeUndefined();
+    expect(sessionModels(applyEvent(after, { type: 'models', models: [] }))).toEqual([]);
+    expect(after.context).toEqual({ used: null, size: null });
+    expect(before.models).toHaveLength(1);
+  });
+
+  it('clears a named model’s reading on a switch to an unknown default', () => {
+    const state = fold([
+      { type: 'settings', model: 'opus' },
+      { type: 'context', used: 800, size: 400_000 },
+      { type: 'settings', model: null },
+      { type: 'context', used: null, size: 200_000, estimatedSize: true },
+    ]);
+    expect(state.context).toEqual({ used: null, size: 200_000, estimatedSize: true });
   });
 
   it('keeps occupancy when Default resolves to the same model and accepts fresh counts with a catalog window', () => {

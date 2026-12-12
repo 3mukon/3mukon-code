@@ -610,6 +610,65 @@ it('reuses a failed catalog lookup briefly and retries it on a later open', asyn
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+it('keeps a pending model switch across reroutes and ignores notifications from older turns', async () => {
+  vi.spyOn(Probes.prototype, 'readJson').mockResolvedValue(catalog);
+  const { session, events } = await startSession();
+  const state = () => events.reduce(applyEvent, initialSessionState());
+  const reroute = (turnId: string, toModel: string) => {
+    current().emit('model/rerouted', { threadId: 'th1', turnId, toModel });
+  };
+  const usage = (turnId: string, used: number) => {
+    current().emit('thread/tokenUsage/updated', {
+      threadId: 'th1',
+      turnId,
+      tokenUsage: { last: { totalTokens: used }, modelContextWindow: 85_000 },
+    });
+  };
+  await waitFor(() => state().context?.size === 475_000);
+  await session.send('First');
+  await session.setModel('gpt-small');
+  reroute('turn-1', 'gpt-rerouted');
+  usage('turn-1', 900);
+  expect(state().model).toBe('gpt-small');
+  expect(state().context).toEqual({ used: null, size: 90_000, estimatedSize: true });
+  current().emit('turn/completed', completed('turn-1'));
+  await session.send('Next');
+  expect(current().params('turn/start')?.model).toBe('gpt-small');
+  usage('turn-2', 1300);
+  reroute('turn-1', 'gpt-default');
+  expect(state().model).toBe('gpt-small');
+  expect(state().context).toEqual({ used: 1300, size: 85_000 });
+  reroute('turn-2', 'gpt-default');
+  await waitFor(() => state().context?.size === 475_000);
+  expect(state().model).toBe('gpt-default');
+  usage('turn-2', 2500);
+  current().emit('turn/completed', completed('turn-2'));
+  reroute('turn-2', 'gpt-small');
+  usage('turn-1', 999);
+  expect(state().model).toBe('gpt-default');
+  expect(state().context?.used).toBe(2500);
+});
+
+it('checks model notifications arriving during turn/start against the new turn id', async () => {
+  const { session, events } = await startSession();
+  await session.send('First');
+  current().emit('turn/completed', completed('turn-1'));
+  const starting = session.send('Second');
+  current().emit('model/rerouted', { threadId: 'th1', turnId: 'turn-1', toModel: 'old' });
+  current().emit('model/rerouted', { threadId: 'th1', turnId: 'turn-2', toModel: 'gpt-small' });
+  current().emit('thread/tokenUsage/updated', {
+    threadId: 'th1',
+    turnId: 'turn-2',
+    tokenUsage: { last: { totalTokens: 33 }, modelContextWindow: 85_000 },
+  });
+  await starting;
+  expect(events).not.toContainEqual({ type: 'settings', model: 'old' });
+  expect(events.reduce(applyEvent, initialSessionState())).toMatchObject({
+    model: 'gpt-small',
+    context: { used: 33, size: 85_000 },
+  });
+});
+
 it('only takes live occupancy from the current thread and model selection', async () => {
   const { events, session } = await startSession();
   const tokenUsage = {

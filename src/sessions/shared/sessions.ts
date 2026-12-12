@@ -11,6 +11,15 @@ import type { SessionState, SessionStatus } from './session-state';
 
 export const TITLE_LENGTH = 60;
 
+// A project can supply models and defaults absent from the provider's general list.
+export function modelsKey(
+  provider: ProviderId,
+  gateway: string | null,
+  folder: string | null,
+): string {
+  return JSON.stringify([provider, gateway, folder]);
+}
+
 // A session started in the app, in this run or an earlier one, as the Sessions list and the archived
 // list show it.
 export interface SessionSummary {

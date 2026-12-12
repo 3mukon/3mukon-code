@@ -18,7 +18,7 @@ const AUTH_REQUIRED = -32000;
 // takes that sign-in up again and answers with the account's tier where it has one.
 export const TERMINAL_LOGIN = 'terminal-login';
 
-// The account through an Antigravity process (ADR-0017): signed out where it refuses to list the
+// The account through an Antigravity process (ADR-0049): signed out where it refuses to list the
 // sessions for want of a sign-in, and otherwise signed in, with a subscription where `authenticate`
 // reports a tier (`_meta.antigravity.tier`), else through another backend, such as a key or a cloud
 // project configured in Antigravity's own settings. Only the subscription has model quotas.
@@ -59,9 +59,9 @@ const modelGroup = z.object({ name: z.string().min(1).max(200), buckets: z.array
 const quotaBucket = z.object({
   window: z.string().optional(),
   id: z.string().optional(),
-  remaining_fraction: z.number().min(0).max(1).nullish(),
-  remaining_amount: z.number().int().nonnegative().nullish(),
-  reset_time: z.string().nullish(),
+  remaining_fraction: z.number().min(0).max(1).nullish().catch(undefined),
+  remaining_amount: z.number().int().nonnegative().nullish().catch(undefined),
+  reset_time: z.string().nullish().catch(undefined),
 });
 const quotaSpans = new Map<string, WindowSpan>([
   ['5h', 'five-hour'],

@@ -16,19 +16,21 @@ import {
   applyEvent,
   initialSessionState,
   openRequests,
+  sessionModels,
   sessionStatus,
   timelineAnchors,
   type SessionState,
 } from '../shared/session-state';
-import type {
-  SessionAction,
-  SessionEventsListener,
-  SessionList,
-  SessionListChange,
-  SessionSearch,
-  SessionSettings,
-  SessionSnapshot,
-  SessionSummary,
+import {
+  modelsKey,
+  type SessionAction,
+  type SessionEventsListener,
+  type SessionList,
+  type SessionListChange,
+  type SessionSearch,
+  type SessionSettings,
+  type SessionSnapshot,
+  type SessionSummary,
 } from '../shared/sessions';
 import type {
   ChildModels,
@@ -246,7 +248,7 @@ export class SessionHost {
     fresh = false,
   ): Promise<ModelOption[]> {
     const provider = this.provider(providerId);
-    const key = `${providerId}\n${gateway ?? ''}\n${folder ?? ''}`;
+    const key = modelsKey(providerId, gateway, folder);
     const listing = this.modelListings.get(key);
     if (listing !== undefined) return listing;
     const kept = this.modelLists.get(key);
@@ -330,7 +332,7 @@ export class SessionHost {
           sandbox: hosted.chosen.sandbox,
           ...(hosted.automation ? { toolset: hosted.automation.toolset } : {}),
         },
-        this.listener(hosted, false),
+        this.listener(hosted),
       );
       if (this.isClosing()) {
         await hosted.session.close();
@@ -851,7 +853,7 @@ export class SessionHost {
           ...(model === null ? {} : { model }),
           ...(effort === null ? {} : { effort }),
         },
-        this.listener(hosted, true),
+        this.listener(hosted, chosen),
       );
     } catch (error) {
       hosted.automation?.disconnect();
@@ -875,13 +877,24 @@ export class SessionHost {
   // Folds a provider session's events into the session while it is the session's latest and the
   // session is on the list. A resumed session's provider replays its history first, which the state
   // holds already but where it could not be read: then the replay becomes the session's history.
-  private listener(hosted: Hosted, resumed: boolean): SessionEventListener {
+  private listener(hosted: Hosted, resume?: SessionSettings): SessionEventListener {
     const run = hosted.runs;
     const replayed: SessionEvent[] = [];
-    let replaying = resumed;
+    let replaying = resume !== undefined;
+    // With no catalog, a name reported for Default can be its resolution or a new
+    // selection. Only the resume request distinguishes the two. Wait for the provider
+    // to report the choice so a failed replay alone cannot clear a saved reading.
+    let leavingDefault =
+      hosted.state.model === null &&
+      resume?.model != null &&
+      !sessionModels(hosted.state)?.some((entry) => entry.default);
     return (event) => {
       if (this.sessions.get(hosted.id) !== hosted || hosted.runs !== run) return;
       if (!replaying) {
+        if (leavingDefault && event.type === 'settings' && event.model !== undefined) {
+          leavingDefault = false;
+          if (hosted.state.context) this.apply(hosted, { type: 'context', used: null, size: null });
+        }
         this.apply(hosted, event);
       } else if (event.type !== 'replay-finished') {
         replayed.push(event);
@@ -965,7 +978,7 @@ export class SessionHost {
     if (event.type === 'models' && event.models.length > 0) {
       const gateway =
         hosted.state.gateway === undefined ? hosted.chosen.gateway : hosted.state.gateway;
-      const key = `${hosted.provider}\n${gateway ?? ''}\n`;
+      const key = modelsKey(hosted.provider, gateway, null);
       const kept = this.modelLists.get(key);
       if (kept === undefined || kept.models.length === 0) {
         this.modelLists.set(key, { models: event.models, at: Date.now() });
@@ -1060,7 +1073,7 @@ export class SessionHost {
   private knowEffort(hosted: Hosted): void {
     const { session, state } = hosted;
     if (session === undefined || state.closed) return;
-    const model = modelInUse(state.models, state.model);
+    const model = modelInUse(sessionModels(state), state.model);
     const level = effortToSet(model, state.effort);
     if (level === null || model === undefined) return;
     const asked = `${model.id}\n${state.effort ?? ''}`;
@@ -1606,7 +1619,7 @@ export class SessionHost {
     const request = {
       gateway: state.gateway === undefined ? hosted.chosen.gateway : state.gateway,
       model,
-      effort: titleEffort(modelInUse(state.models, model)),
+      effort: titleEffort(modelInUse(sessionModels(state), model)),
       prompt,
     };
     hosted.titleAsked += 1;
