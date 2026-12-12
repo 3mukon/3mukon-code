@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import type { ModelOption, ProviderId } from '../shared/events';
 import { choiceIn, withChoice } from '../shared/folders';
 import type { FolderChoices, RememberedChoice, SessionsBridge } from '../shared/sessions';
@@ -124,7 +124,7 @@ class Offers {
     if (fresh) this.kept.delete(asked);
     this.ask<ModelOption[] | undefined>(
       asked,
-      true,
+      (models) => models !== undefined && models.length > 0,
       () => this.bridge.models(provider, gateway, folder, fresh),
       (lists, models) =>
         models === undefined && shownModels(lists, provider, gateway, folder) !== undefined
@@ -134,11 +134,33 @@ class Offers {
     );
   }
 
+  // Retries a model listing that failed or came back empty, leaving a kept non-empty list alone.
+  reloadModels(
+    provider: ProviderId,
+    gateway: string | null,
+    folder: string | null,
+    fresh: boolean,
+  ): void {
+    const key = modelsKey(provider, gateway, folder);
+    if (this.kept.has(`models\n${key}`)) return;
+    this.loadModels(provider, gateway, folder, fresh);
+  }
+
+  // Seeds the general model list from a running session's catalog when none is held yet.
+  seedModels(provider: ProviderId, gateway: string | null, models: ModelOption[]): void {
+    if (models.length === 0) return;
+    const key = modelsKey(provider, gateway, null);
+    const existing = this.lists.models[key];
+    if (existing !== undefined && existing !== null && existing.length > 0) return;
+    this.kept.add(`models\n${key}`);
+    this.update((lists) => ({ ...lists, models: { ...lists.models, [key]: models } }));
+  }
+
   // Asks for a list unless it is being asked for, or kept from an earlier answer; a failed answer
   // leaves the list empty and is not kept.
   private ask<Value>(
     key: string,
-    keep: boolean,
+    keep: boolean | ((value: Value) => boolean),
     request: () => Promise<Value>,
     store: (lists: Lists, value: Value) => Lists,
     failed: Value,
@@ -149,7 +171,7 @@ class Offers {
     request().then(
       (value) => {
         this.asking.delete(key);
-        if (keep) this.kept.add(key);
+        if (typeof keep === 'function' ? keep(value) : keep) this.kept.add(key);
         this.update((lists) => store(lists, value));
         then?.(value);
       },
@@ -229,6 +251,17 @@ export function rememberChoice(
   offersOf(bridge).remember(folder, choice);
 }
 
+// Seeds the window's model list for a provider and gateway from a running session's catalog when an
+// earlier startup lookup failed or returned empty.
+export function seedModels(
+  bridge: SessionsBridge,
+  provider: ProviderId,
+  gateway: string | null,
+  models: ModelOption[],
+): void {
+  offersOf(bridge).seedModels(provider, gateway, models);
+}
+
 // What a session page offers for its provider and gateway: the providers, the provider's gateways
 // and its models through the gateway, in the folder where one is given, each missing until it comes;
 // fresh for a page before its first message, which asks for the models anew as it opens.
@@ -238,7 +271,12 @@ export function useOffers(
   gateway: string | null,
   folder: string | null,
   fresh: boolean,
-): { providers?: ProviderId[]; gateways: string[]; models?: ModelOption[] } {
+): {
+  providers?: ProviderId[];
+  gateways: string[];
+  models?: ModelOption[];
+  reloadModels: () => void;
+} {
   const offers = offersOf(bridge);
   const lists = useSyncExternalStore(offers.subscribe, offers.current);
   useEffect(() => {
@@ -250,10 +288,14 @@ export function useOffers(
   useEffect(() => {
     offers.loadModels(provider, gateway, folder, fresh);
   }, [offers, provider, gateway, folder, fresh]);
+  const reloadModels = useCallback(() => {
+    offers.reloadModels(provider, gateway, folder, fresh);
+  }, [offers, provider, gateway, folder, fresh]);
   const models = shownModels(lists, provider, gateway, folder);
   return {
     ...(lists.providers === undefined ? {} : { providers: lists.providers }),
     gateways: lists.gateways[provider] ?? NONE,
     ...(models === undefined ? {} : { models }),
+    reloadModels,
   };
 }

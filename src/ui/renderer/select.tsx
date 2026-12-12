@@ -13,6 +13,8 @@ interface SelectProps {
   value: string;
   options: SelectOption[];
   onChange: (value: string) => void;
+  // Called as the user reaches for the choice, by pointer or keyboard, as to retry a list that failed.
+  onOpen?: () => void;
 }
 
 // A compact choice of one option: the chosen option's text in small type with a chevron after it,
@@ -21,7 +23,7 @@ interface SelectProps {
 // ring and its list, a popover anchored to it; so the keyboard and VoiceOver handle it as any select,
 // while the text truncates as the select's own would not. The select takes the text's size, never its
 // longest option's, and clips its own invisible label to it, so that it covers nothing beside the text.
-export function Select({ label, value, options, onChange }: SelectProps) {
+export function Select({ label, value, options, onChange, onOpen }: SelectProps) {
   const chosen = options.find((option) => option.value === value);
   return (
     <span className="relative flex min-w-0 items-center gap-0.5 rounded-md px-1 text-[11px] text-faint hover:text-ink">
@@ -33,6 +35,8 @@ export function Select({ label, value, options, onChange }: SelectProps) {
         aria-label={label}
         title={label}
         value={value}
+        onPointerDown={onOpen}
+        onFocus={onOpen}
         onChange={(event) => {
           onChange(event.target.value);
         }}

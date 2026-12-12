@@ -9,7 +9,7 @@ import type {
   SessionSnapshot,
   SessionSummary,
 } from '../shared/sessions';
-import { SessionPage } from './session-page';
+import { SessionPage, type AccountViews } from './session-page';
 import { preloadOffers } from './use-offers';
 
 // Images read as the composer takes them, without a canvas, which the test's document lacks: every
@@ -820,6 +820,114 @@ describe('SessionPage', () => {
     choose('Sandbox', 'read-only');
     expect(bridge.setSandbox.mock.calls).toEqual([['s1', 'read-only']]);
     expect(onStarted).not.toHaveBeenCalled();
+  });
+
+  it('keeps a closed session’s saved model when listing models fails, resumes with it, and recovers when signed in or opened', async () => {
+    const neon: ModelOption[] = [
+      {
+        id: 'gemini-4-neon',
+        label: 'Gemini 4 Neon',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+        default: true,
+        defaultEffort: 'high',
+      },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] },
+    ];
+    const { bridge } = fakeBridge({
+      ...initialSessionState(),
+      closed: true,
+      mode: 'yolo',
+      gateway: null,
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      sandbox: 'full-access',
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    bridge.models
+      .mockRejectedValueOnce(new Error('network not ready'))
+      .mockRejectedValueOnce(new Error('still starting'))
+      .mockResolvedValue(neon);
+    const summary: SessionSummary = {
+      id: 's1',
+      provider: 'antigravity',
+      sessionId: 'p1',
+      cwd: '/Users/me/web',
+      title: 'After reboot',
+      status: 'closed',
+      activeAt: 1,
+    };
+    const views = (signedIn: boolean): AccountViews => ({
+      signedOut: () => false,
+      signedIn: (id) => signedIn && id === 'antigravity',
+      notInstalled: () => false,
+      downloading: () => false,
+      signIn: () => null,
+      notice: () => null,
+    });
+    const { rerender } = render(
+      <SessionPage
+        bridge={bridge}
+        folder="/Users/me/web"
+        sessionId="s1"
+        summary={summary}
+        accounts={views(false)}
+        onStarted={vi.fn()}
+      />,
+    );
+    await settle();
+    // An empty/failed listing preserves the saved model instead of wiping it to Default model.
+    expect(chooser('Model').value).toBe('claude-opus-5-5');
+    expect(chooser('Reasoning effort').value).toBe('high');
+    // Opening the Model selector retries a failed listing (fails once more here).
+    fireEvent.pointerDown(chooser('Model'));
+    await settle();
+    expect(chooser('Model').value).toBe('claude-opus-5-5');
+    // Once Accounts confirms sign-in, the page retries and shows the provider's catalog.
+    rerender(
+      <SessionPage
+        bridge={bridge}
+        folder="/Users/me/web"
+        sessionId="s1"
+        summary={summary}
+        accounts={views(true)}
+        onStarted={vi.fn()}
+      />,
+    );
+    await settle();
+    expect(options('Model')).toEqual([
+      ['', 'Gemini 4 Neon'],
+      ['claude-opus-5-5', 'Claude Opus 5.5'],
+    ]);
+    expect(chooser('Model').value).toBe('claude-opus-5-5');
+    // Also verify resuming while the model catalog is still unavailable keeps the saved model.
+    cleanup();
+    const { bridge: offline } = fakeBridge({
+      ...initialSessionState(),
+      closed: true,
+      mode: 'yolo',
+      gateway: null,
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      sandbox: 'full-access',
+    });
+    offline.models.mockRejectedValue(new Error('offline'));
+    render(
+      <SessionPage
+        bridge={offline}
+        folder="/Users/me/web"
+        sessionId="s1"
+        summary={summary}
+        onStarted={vi.fn()}
+      />,
+    );
+    await settle();
+    fireEvent.change(composer(), { target: { value: 'Continue' } });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(offline.resume.mock.calls[0]?.[1]).toMatchObject({
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      mode: 'yolo',
+    });
   });
 
   it('asks before yolo for a session that is not running, and says when it could not be resumed', async () => {

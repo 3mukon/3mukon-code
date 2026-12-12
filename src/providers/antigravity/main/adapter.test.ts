@@ -119,6 +119,7 @@ const FORM: CreateElicitationRequest = {
 // What the fake Antigravity does; a test can change it.
 let replay: SessionUpdate[];
 let earlyUsage: boolean;
+let emptyInitConfig: boolean;
 let modelUsage: { used: number; size: number } | undefined;
 let pages: ListSessionsResponse[];
 let autoOffered: boolean;
@@ -131,6 +132,7 @@ let fakes: FakeAgy[];
 beforeEach(() => {
   replay = [];
   earlyUsage = false;
+  emptyInitConfig = false;
   modelUsage = undefined;
   pages = [];
   autoOffered = false;
@@ -205,7 +207,12 @@ class FakeAgy {
             update: { sessionUpdate: 'usage_update', used: 50, size: 100 },
           });
         }
-        return { sessionId: 'agy-1', configOptions: options(), modes: modes(), models: LISTED };
+        return {
+          sessionId: 'agy-1',
+          configOptions: emptyInitConfig ? [] : options(),
+          modes: modes(),
+          models: LISTED,
+        };
       })
       .onRequest('session/load', async ({ params, client }) => {
         record('session/load', params);
@@ -472,6 +479,33 @@ describe('a session', () => {
     });
     // Without auto mode on the account, Antigravity's default mode runs, which needs no switch.
     expect(fake().methods()).not.toContain('session/set_mode');
+  });
+
+  it('omits an empty models event at open and publishes the catalog when config_option_update supplies it', async () => {
+    emptyInitConfig = true;
+    const { events, until } = await open((onEvent) => provider.start({ cwd: '/work' }, onEvent));
+    expect(events.filter((event) => event.type === 'models')).toEqual([]);
+    await fake().update({
+      sessionUpdate: 'config_option_update',
+      configOptions: configOptions('gemini-4-hydrogen', 'high'),
+    });
+    await until((seen) => seen.some((event) => event.type === 'models'));
+    expect(events.filter((event) => event.type === 'models')).toEqual([
+      {
+        type: 'models',
+        models: [
+          {
+            id: 'gemini-4-hydrogen',
+            label: 'Gemini 4 Hydrogen',
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            default: true,
+            defaultEffort: 'high',
+          },
+          { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', efforts: ['low', 'medium', 'high'] },
+          { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)', efforts: [] },
+        ],
+      },
+    ]);
   });
 
   it.each([

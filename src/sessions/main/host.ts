@@ -258,7 +258,7 @@ export class SessionHost {
       MODELS_TIMEOUT_MS,
       `${providerId} did not list its models in time.`,
     ).then((models) => {
-      this.modelLists.set(key, { models, at: Date.now() });
+      if (models.length > 0) this.modelLists.set(key, { models, at: Date.now() });
       return models;
     });
     this.modelListings.set(key, listed);
@@ -962,6 +962,14 @@ export class SessionHost {
     if (event.type === 'mode' || event.type === 'settings')
       hosted.automation?.setPolicy(this.policy(hosted));
     if (event.type === 'settings' || event.type === 'models') this.knowEffort(hosted);
+    if (event.type === 'models' && event.models.length > 0) {
+      const gateway =
+        hosted.state.gateway === undefined ? hosted.chosen.gateway : hosted.state.gateway;
+      const key = `${hosted.provider}\n${gateway ?? ''}\n`;
+      if (!this.modelLists.has(key)) {
+        this.modelLists.set(key, { models: event.models, at: Date.now() });
+      }
+    }
     if (event.type === 'closed') hosted.automation?.disconnect();
     hosted.seq += 1;
     if (event.type === 'turn-started') hosted.turnSince ??= Date.now();

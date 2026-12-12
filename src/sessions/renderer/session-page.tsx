@@ -1,5 +1,13 @@
 import type { SessionContext } from '../shared/events';
-import { startTransition, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SelectOption } from '../../ui/renderer/select';
 import type {
@@ -22,7 +30,7 @@ import {
 import { takesSandboxLevel } from '../shared/levels';
 import { CommandActionsContext, type CommandActions } from './shell-block';
 import { TimelineActionsContext, timelineActions } from './timeline-actions';
-import { rememberChoice, useOffers, useProviders, useRemembered } from './use-offers';
+import { rememberChoice, seedModels, useOffers, useProviders, useRemembered } from './use-offers';
 import { useSession } from './use-session';
 
 // What a page starts its session with, or resumes it with when it is not running. A null gateway is
@@ -233,15 +241,41 @@ export function SessionPage({
   // A page before its first message asks for its folder's models as the provider's settings are now;
   // a session's page, which shows the model the session last ran, takes those found without a folder.
   const opening = sessionId === null;
-  const offers = useOffers(bridge, provider, settings.gateway, opening ? folder : null, opening);
-  // A running session's own list once it reports one, else the provider's; missing while it loads.
-  const models = (choosing ? undefined : state?.models) ?? offers.models;
+  const offerFolder = opening ? folder : null;
+  const offers = useOffers(bridge, provider, settings.gateway, offerFolder, opening);
+  const { models: offeredModels, reloadModels } = offers;
+  const providerSignedIn = accounts?.signedIn(provider) === true;
+  const retriedOnSignIn = useRef<string | null>(null);
+  const offerScope = `${provider}\n${settings.gateway ?? ''}\n${offerFolder ?? ''}`;
+  // A startup lookup can fail before a provider's sign-in or network settles (as after a Mac
+  // restart); retry once once the account is known to be signed in.
+  useEffect(() => {
+    if (providerSignedIn && offeredModels?.length === 0 && retriedOnSignIn.current !== offerScope) {
+      retriedOnSignIn.current = offerScope;
+      reloadModels();
+    } else if (offeredModels !== undefined && offeredModels.length > 0) {
+      retriedOnSignIn.current = null;
+    }
+  }, [providerSignedIn, offeredModels, reloadModels, offerScope]);
+  // A running session's own catalog recovers other open pages whose startup lookup failed.
+  useEffect(() => {
+    if (!choosing && state?.models !== undefined && state.models.length > 0) {
+      seedModels(bridge, provider, state.gateway ?? null, state.models);
+    }
+  }, [bridge, choosing, provider, state?.gateway, state?.models]);
+  // A running session's own non-empty list once it reports one, else the provider's; missing while it loads.
+  const sessionModels = choosing || state?.models?.length === 0 ? undefined : state?.models;
+  const models = sessionModels ?? offeredModels;
   // The model the provider uses when the session chooses none, under its own name, and the model in
-  // use with its efforts. While the page chooses, a model the provider no longer offers, as one
-  // remembered or last used may be, gives way to the default.
+  // use with its efforts. While the page chooses, a model a non-empty catalog no longer offers, as
+  // one remembered or last used may be, gives way to the default; an empty or failed catalog keeps
+  // the saved model rather than wiping it to Default model.
   const defaultModel = models?.find((entry) => entry.default === true);
   const chosenModel =
-    choosing && models?.some((entry) => entry.id === settings.model) === false
+    choosing &&
+    models !== undefined &&
+    models.length > 0 &&
+    !models.some((entry) => entry.id === settings.model)
       ? null
       : settings.model;
   const model =
@@ -508,6 +542,7 @@ export function SessionPage({
             modelValue === '' ? null : modelValue,
           ),
           onChange: switchTo.model,
+          ...(models.length === 0 ? { onOpen: offers.reloadModels } : {}),
         },
     ...(efforts.length > 0 || effort !== null
       ? [

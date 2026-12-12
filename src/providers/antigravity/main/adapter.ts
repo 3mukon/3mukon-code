@@ -682,7 +682,9 @@ class AntigravitySession implements ProviderSession {
           effort: current.effort ?? null,
           sandbox: settings.sandbox,
         });
-        onEvent({ type: 'models', models: session.catalog.models });
+        if (session.catalog.models.length > 0) {
+          onEvent({ type: 'models', models: session.catalog.models });
+        }
       });
     } catch (error) {
       session.generation = 0;
@@ -1046,6 +1048,13 @@ class AntigravitySession implements ProviderSession {
         }
         if (update.sessionUpdate === 'config_option_update') {
           this.configOptions = update.configOptions;
+          if (this.catalog.models.length === 0) {
+            const next = catalogOf(this.configOptions, this.listed);
+            if (next.models.length > 0) {
+              this.catalog = next;
+              this.onEvent({ type: 'models', models: this.catalog.models });
+            }
+          }
         }
         if (this.opening !== null && this.prompts === 1 && OUTPUT.has(update.sessionUpdate)) {
           const { messages, notices } = this.opening;
@@ -1177,7 +1186,9 @@ class AntigravitySession implements ProviderSession {
       try {
         this.use(await this.attach(existing, earlier));
         await this.applySettings();
-        this.onEvent({ type: 'models', models: this.catalog.models });
+        if (this.catalog.models.length > 0) {
+          this.onEvent({ type: 'models', models: this.catalog.models });
+        }
       } catch (again) {
         this.finish(errorMessage(again));
       }
@@ -1191,7 +1202,9 @@ class AntigravitySession implements ProviderSession {
     }
     this.use(attached);
     await this.applySettings();
-    this.onEvent({ type: 'models', models: this.catalog.models });
+    if (this.catalog.models.length > 0) {
+      this.onEvent({ type: 'models', models: this.catalog.models });
+    }
   }
 
   // A call of one of the app's own tools is the broker's to authorize, which enforces its own grants

@@ -8,7 +8,13 @@ import { Select, type SelectOption } from '../../ui/renderer/select';
 // running session's provider or a list still loading. Those in the summary name the settings while
 // one dropdown holds them all.
 export type Setting = { label: string; summary: boolean } & (
-  { value: string; options: SelectOption[]; onChange: (value: string) => void } | { text: string }
+  | {
+      value: string;
+      options: SelectOption[];
+      onChange: (value: string) => void;
+      onOpen?: () => void;
+    }
+  | { text: string }
 );
 
 // A session page's settings under its composer: a row of compact selects while it has room for them
@@ -109,6 +115,7 @@ function Control({ setting }: { setting: Setting }) {
       value={setting.value}
       options={setting.options}
       onChange={setting.onChange}
+      {...(setting.onOpen === undefined ? {} : { onOpen: setting.onOpen })}
     />
   );
 }

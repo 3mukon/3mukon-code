@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelOption } from '../shared/events';
 import type { RememberedChoice, SessionsBridge } from '../shared/sessions';
-import { preloadOffers, rememberChoice, useOffers, useRemembered } from './use-offers';
+import { preloadOffers, rememberChoice, seedModels, useOffers, useRemembered } from './use-offers';
 
 afterEach(cleanup);
 
@@ -39,7 +39,7 @@ describe('useOffers', () => {
     const { bridge, calls } = fakeBridge();
     const first = renderHook(() => useOffers(bridge, 'claude-code', null, null, false));
     await settle();
-    expect(first.result.current).toEqual({
+    expect(first.result.current).toMatchObject({
       providers: ['claude-code'],
       gateways: ['work'],
       models: opus,
@@ -67,6 +67,48 @@ describe('useOffers', () => {
     await settle();
     expect(second.result.current.models).toEqual(opus);
     expect(calls.models).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries failed or empty model lists on reloadModels and seeds the general catalog from a running session', async () => {
+    const { bridge, calls } = fakeBridge();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    calls.providers.mockResolvedValue(['antigravity']);
+    calls.models
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(opus);
+    const page = renderHook(() => useOffers(bridge, 'antigravity', null, null, false));
+    await settle();
+    expect(page.result.current.models).toEqual([]);
+    // First retry returns an empty list, which stays unkept so another retry still asks the host.
+    act(() => {
+      page.result.current.reloadModels();
+    });
+    await settle();
+    expect(page.result.current.models).toEqual([]);
+    act(() => {
+      page.result.current.reloadModels();
+    });
+    await settle();
+    expect(page.result.current.models).toEqual(opus);
+    // Once a non-empty list is kept, reloadModels is a no-op.
+    act(() => {
+      page.result.current.reloadModels();
+    });
+    await settle();
+    expect(calls.models).toHaveBeenCalledTimes(3);
+
+    // A running session's catalog can also recover a failed general listing for other pages.
+    const { bridge: seededBridge, calls: seededCalls } = fakeBridge();
+    seededCalls.providers.mockResolvedValue(['antigravity']);
+    seededCalls.models.mockRejectedValueOnce(new Error('offline'));
+    const closed = renderHook(() => useOffers(seededBridge, 'antigravity', null, null, false));
+    await settle();
+    expect(closed.result.current.models).toEqual([]);
+    act(() => {
+      seedModels(seededBridge, 'antigravity', null, opus);
+    });
+    expect(closed.result.current.models).toEqual(opus);
   });
 
   it('asks for each list once at a time, and for a gateway’s models when a page needs them', async () => {
