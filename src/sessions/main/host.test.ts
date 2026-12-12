@@ -452,20 +452,20 @@ describe('SessionHost', () => {
     expect(claude.listModels.mock.calls).toEqual([[null], [null], ['work']]);
   });
 
-  it('does not cache an empty model list and seeds the catalog from a running session', async () => {
+  it('keeps a successful empty model list cached, and lets a running session seed a missing or empty catalog', async () => {
     const agy = fakeProvider('antigravity');
     const models: ModelOption[] = [
       { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['high', 'xhigh'], default: true },
     ];
-    agy.listModels.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    agy.listModels.mockResolvedValueOnce([]);
     const host = new SessionHost([agy.provider], memoryRecords().records);
     expect(await host.models('antigravity', null)).toEqual([]);
     expect(await host.models('antigravity', null)).toEqual([]);
-    expect(agy.listModels).toHaveBeenCalledTimes(2);
+    expect(agy.listModels).toHaveBeenCalledTimes(1);
     await host.start('antigravity', { cwd: folder('web') });
     agy.listeners[0]?.({ type: 'models', models });
     expect(await host.models('antigravity', null)).toEqual(models);
-    expect(agy.listModels).toHaveBeenCalledTimes(2);
+    expect(agy.listModels).toHaveBeenCalledTimes(1);
   });
 
   it('lists models anew in its folder for a new page, once at a time, unless found within 15 seconds', async () => {

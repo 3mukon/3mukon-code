@@ -69,34 +69,42 @@ describe('useOffers', () => {
     expect(calls.models).toHaveBeenCalledTimes(2);
   });
 
-  it('retries failed or empty model lists on reloadModels and seeds the general catalog from a running session', async () => {
+  it('retries failed model lists on reloadModels, keeps successful empty catalogs, and seeds from a running session', async () => {
     const { bridge, calls } = fakeBridge();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     calls.providers.mockResolvedValue(['antigravity']);
-    calls.models
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce(opus);
+    calls.models.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(opus);
     const page = renderHook(() => useOffers(bridge, 'antigravity', null, null, false));
     await settle();
     expect(page.result.current.models).toEqual([]);
-    // First retry returns an empty list, which stays unkept so another retry still asks the host.
-    act(() => {
-      page.result.current.reloadModels();
-    });
-    await settle();
-    expect(page.result.current.models).toEqual([]);
+    expect(page.result.current.modelsFailed).toBe(true);
+    // A failed listing is retried on reloadModels.
     act(() => {
       page.result.current.reloadModels();
     });
     await settle();
     expect(page.result.current.models).toEqual(opus);
-    // Once a non-empty list is kept, reloadModels is a no-op.
+    expect(page.result.current.modelsFailed).toBe(false);
+    // Once kept, reloadModels is a no-op.
     act(() => {
       page.result.current.reloadModels();
     });
     await settle();
-    expect(calls.models).toHaveBeenCalledTimes(3);
+    expect(calls.models).toHaveBeenCalledTimes(2);
+
+    // A successful empty catalog is distinct from failure and stays kept without re-probing.
+    const { bridge: emptyBridge, calls: emptyCalls } = fakeBridge();
+    emptyCalls.providers.mockResolvedValue(['antigravity']);
+    emptyCalls.models.mockResolvedValueOnce([]);
+    const empty = renderHook(() => useOffers(emptyBridge, 'antigravity', null, null, false));
+    await settle();
+    expect(empty.result.current.models).toEqual([]);
+    expect(empty.result.current.modelsFailed).toBe(false);
+    act(() => {
+      empty.result.current.reloadModels();
+    });
+    await settle();
+    expect(emptyCalls.models).toHaveBeenCalledTimes(1);
 
     // A running session's catalog can also recover a failed general listing for other pages.
     const { bridge: seededBridge, calls: seededCalls } = fakeBridge();
@@ -105,10 +113,12 @@ describe('useOffers', () => {
     const closed = renderHook(() => useOffers(seededBridge, 'antigravity', null, null, false));
     await settle();
     expect(closed.result.current.models).toEqual([]);
+    expect(closed.result.current.modelsFailed).toBe(true);
     act(() => {
       seedModels(seededBridge, 'antigravity', null, opus);
     });
     expect(closed.result.current.models).toEqual(opus);
+    expect(closed.result.current.modelsFailed).toBe(false);
   });
 
   it('asks for each list once at a time, and for a gateway’s models when a page needs them', async () => {

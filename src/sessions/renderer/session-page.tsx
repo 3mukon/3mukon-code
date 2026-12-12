@@ -243,20 +243,21 @@ export function SessionPage({
   const opening = sessionId === null;
   const offerFolder = opening ? folder : null;
   const offers = useOffers(bridge, provider, settings.gateway, offerFolder, opening);
-  const { models: offeredModels, reloadModels } = offers;
+  const { models: offeredModels, modelsFailed, reloadModels } = offers;
   const providerSignedIn = accounts?.signedIn(provider) === true;
   const retriedOnSignIn = useRef<string | null>(null);
   const offerScope = `${provider}\n${settings.gateway ?? ''}\n${offerFolder ?? ''}`;
   // A startup lookup can fail before a provider's sign-in or network settles (as after a Mac
-  // restart); retry once once the account is known to be signed in.
+  // restart); retry once when the account is known to be signed in, without re-probing a
+  // successful empty catalog.
   useEffect(() => {
-    if (providerSignedIn && offeredModels?.length === 0 && retriedOnSignIn.current !== offerScope) {
+    if (providerSignedIn && modelsFailed && retriedOnSignIn.current !== offerScope) {
       retriedOnSignIn.current = offerScope;
       reloadModels();
-    } else if (offeredModels !== undefined && offeredModels.length > 0) {
+    } else if (!modelsFailed && offeredModels !== undefined) {
       retriedOnSignIn.current = null;
     }
-  }, [providerSignedIn, offeredModels, reloadModels, offerScope]);
+  }, [providerSignedIn, modelsFailed, offeredModels, reloadModels, offerScope]);
   // A running session's own catalog recovers other open pages whose startup lookup failed.
   useEffect(() => {
     if (!choosing && state?.models !== undefined && state.models.length > 0) {
@@ -542,7 +543,7 @@ export function SessionPage({
             modelValue === '' ? null : modelValue,
           ),
           onChange: switchTo.model,
-          ...(models.length === 0 ? { onOpen: offers.reloadModels } : {}),
+          ...(modelsFailed && sessionModels === undefined ? { onOpen: reloadModels } : {}),
         },
     ...(efforts.length > 0 || effort !== null
       ? [

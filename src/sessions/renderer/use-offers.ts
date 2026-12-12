@@ -25,16 +25,19 @@ function modelsKey(provider: ProviderId, gateway: string | null, folder: string 
 }
 
 // The models a page in the folder shows: those found there, or else, until they come, those found
-// without a folder.
+// without a folder. Keeps a failed lookup distinct from a successful empty catalog.
 function shownModels(
   lists: Lists,
   provider: ProviderId,
   gateway: string | null,
   folder: string | null,
-): ModelOption[] | undefined {
+): { models?: ModelOption[]; failed: boolean } {
   const own = lists.models[modelsKey(provider, gateway, folder)];
   const fallback = folder === null ? undefined : lists.models[modelsKey(provider, gateway, null)];
-  return own ?? fallback ?? (own === null || fallback === null ? NO_MODELS : undefined);
+  if (own !== undefined && own !== null) return { models: own, failed: false };
+  if (fallback !== undefined && fallback !== null) return { models: fallback, failed: false };
+  if (own === null || fallback === null) return { models: NO_MODELS, failed: true };
+  return { failed: false };
 }
 
 // The lists one window's session pages share, so that a page opened after they came has them as it
@@ -124,17 +127,17 @@ class Offers {
     if (fresh) this.kept.delete(asked);
     this.ask<ModelOption[] | undefined>(
       asked,
-      (models) => models !== undefined && models.length > 0,
+      true,
       () => this.bridge.models(provider, gateway, folder, fresh),
       (lists, models) =>
-        models === undefined && shownModels(lists, provider, gateway, folder) !== undefined
+        models === undefined && shownModels(lists, provider, gateway, folder).models !== undefined
           ? lists
           : { ...lists, models: { ...lists.models, [key]: models ?? null } },
       undefined,
     );
   }
 
-  // Retries a model listing that failed or came back empty, leaving a kept non-empty list alone.
+  // Retries a model listing that failed, leaving a kept (including successful empty) list alone.
   reloadModels(
     provider: ProviderId,
     gateway: string | null,
@@ -160,7 +163,7 @@ class Offers {
   // leaves the list empty and is not kept.
   private ask<Value>(
     key: string,
-    keep: boolean | ((value: Value) => boolean),
+    keep: boolean,
     request: () => Promise<Value>,
     store: (lists: Lists, value: Value) => Lists,
     failed: Value,
@@ -171,7 +174,7 @@ class Offers {
     request().then(
       (value) => {
         this.asking.delete(key);
-        if (typeof keep === 'function' ? keep(value) : keep) this.kept.add(key);
+        if (keep) this.kept.add(key);
         this.update((lists) => store(lists, value));
         then?.(value);
       },
@@ -275,6 +278,7 @@ export function useOffers(
   providers?: ProviderId[];
   gateways: string[];
   models?: ModelOption[];
+  modelsFailed: boolean;
   reloadModels: () => void;
 } {
   const offers = offersOf(bridge);
@@ -291,11 +295,12 @@ export function useOffers(
   const reloadModels = useCallback(() => {
     offers.reloadModels(provider, gateway, folder, fresh);
   }, [offers, provider, gateway, folder, fresh]);
-  const models = shownModels(lists, provider, gateway, folder);
+  const { models, failed: modelsFailed } = shownModels(lists, provider, gateway, folder);
   return {
     ...(lists.providers === undefined ? {} : { providers: lists.providers }),
     gateways: lists.gateways[provider] ?? NONE,
     ...(models === undefined ? {} : { models }),
+    modelsFailed,
     reloadModels,
   };
 }

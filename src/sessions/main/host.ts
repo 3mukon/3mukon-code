@@ -258,7 +258,7 @@ export class SessionHost {
       MODELS_TIMEOUT_MS,
       `${providerId} did not list its models in time.`,
     ).then((models) => {
-      if (models.length > 0) this.modelLists.set(key, { models, at: Date.now() });
+      this.modelLists.set(key, { models, at: Date.now() });
       return models;
     });
     this.modelListings.set(key, listed);
@@ -966,7 +966,8 @@ export class SessionHost {
       const gateway =
         hosted.state.gateway === undefined ? hosted.chosen.gateway : hosted.state.gateway;
       const key = `${hosted.provider}\n${gateway ?? ''}\n`;
-      if (!this.modelLists.has(key)) {
+      const kept = this.modelLists.get(key);
+      if (kept === undefined || kept.models.length === 0) {
         this.modelLists.set(key, { models: event.models, at: Date.now() });
       }
     }

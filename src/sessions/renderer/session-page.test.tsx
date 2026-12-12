@@ -928,6 +928,34 @@ describe('SessionPage', () => {
       effort: 'high',
       mode: 'yolo',
     });
+    // A successful empty catalog still preserves the saved model, without re-probing on open or sign-in.
+    cleanup();
+    const { bridge: empty } = fakeBridge({
+      ...initialSessionState(),
+      closed: true,
+      mode: 'yolo',
+      gateway: null,
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      sandbox: 'full-access',
+    });
+    empty.providers.mockResolvedValue(['antigravity']);
+    empty.models.mockResolvedValue([]);
+    render(
+      <SessionPage
+        bridge={empty}
+        folder="/Users/me/web"
+        sessionId="s1"
+        summary={summary}
+        accounts={views(true)}
+        onStarted={vi.fn()}
+      />,
+    );
+    await settle();
+    expect(chooser('Model').value).toBe('claude-opus-5-5');
+    fireEvent.pointerDown(chooser('Model'));
+    await settle();
+    expect(empty.models).toHaveBeenCalledTimes(1);
   });
 
   it('asks before yolo for a session that is not running, and says when it could not be resumed', async () => {
