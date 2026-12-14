@@ -619,6 +619,9 @@ export function serveBridge({
     return items;
   });
   handle(channels.files.open, z.tuple([path]), (_window, file) => files.open(file));
+  handle(channels.files.followLink, z.tuple([path]), (window, file) =>
+    files.followLink(file, (target) => filesUi(window).confirmPreview(target)),
+  );
   handle(channels.files.save, z.tuple([path, fileText]), (_window, file, content) =>
     files.save(file, content),
   );

@@ -5,11 +5,14 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_IMAGE_BYTES } from '../shared/files';
 import { FileService } from './files';
 
 let root: string;
@@ -36,6 +39,77 @@ afterEach(() => {
 const outside = { kind: 'notice', notice: 'outside' };
 
 describe('FileService', () => {
+  it('limits a confirmed read to one snapshot and never grants the editor or presentation host access', async () => {
+    const path = join(elsewhere, 'photo.PNG');
+    writeFileSync(path, 'image');
+    const ask = vi.fn(() => Promise.resolve(false));
+    expect(await files.followLink(path, ask)).toBe('cancel');
+    expect(ask).toHaveBeenCalledExactlyOnceWith(path);
+    ask.mockResolvedValueOnce(true);
+    expect(await files.followLink(path, ask)).toEqual({
+      kind: 'image',
+      image: { mediaType: 'image/png', data: Buffer.from('image').toString('base64') },
+    });
+    expect(await files.open(path)).toEqual(outside);
+    expect(await files.image(path)).toBeNull();
+    expect(await files.presentationPath(path)).toBeNull();
+    expect(await files.save(path, 'changed')).toEqual({ saved: false, reason: 'outside' });
+    expect(await files.open(join(elsewhere, 'b.ts'))).toEqual(outside);
+    expect(await files.followLink(path, ask)).toBe('cancel');
+    expect(ask).toHaveBeenCalledTimes(3);
+  });
+
+  it('opens permitted links without asking and handles unavailable or malformed targets', async () => {
+    const ask = vi.fn(() => Promise.resolve(true));
+    const dropped = join(elsewhere, 'b.ts');
+    files.grant([dropped]);
+    expect(await files.followLink(dropped, ask)).toBe('open');
+    expect(await files.followLink(join(workspace, 'src/a.ts'), ask)).toBe('open');
+    for (const path of ['relative.txt', '/bad\0name', '/folder/../escape']) {
+      expect(await files.followLink(path, ask)).toEqual({ kind: 'notice', notice: 'unreadable' });
+    }
+    expect(ask).not.toHaveBeenCalled();
+    expect(await files.followLink(join(elsewhere, 'gone.png'), ask)).toEqual({
+      kind: 'notice',
+      notice: 'missing',
+    });
+    expect(await files.followLink(elsewhere, ask)).toEqual({
+      kind: 'notice',
+      notice: 'unreadable',
+    });
+  });
+
+  it('checks the destination of a workspace link and refuses a change during confirmation', async () => {
+    const alias = join(workspace, 'image.png');
+    const other = join(elsewhere, 'b.ts');
+    symlinkSync(other, alias);
+    expect(await files.open(alias)).toEqual(outside);
+    expect(await files.image(alias)).toBeNull();
+    const ask = vi.fn(() => Promise.resolve(true));
+    expect(await files.followLink(alias, ask)).toEqual({ kind: 'text', text: 'b', bom: false });
+    expect(await files.save(alias, 'changed')).toEqual({ saved: false, reason: 'outside' });
+    expect(ask).toHaveBeenCalledExactlyOnceWith(other);
+    expect(
+      await files.followLink(alias, () => {
+        unlinkSync(alias);
+        symlinkSync(join(workspace, 'src/a.ts'), alias);
+        return Promise.resolve(true);
+      }),
+    ).toEqual({ kind: 'notice', notice: 'unreadable' });
+    expect(await files.presentationPath(other)).toBeNull();
+  });
+
+  it('uses the image limit for previews and keeps SVG editable', async () => {
+    const path = join(workspace, 'large.webp');
+    writeFileSync(path, '');
+    truncateSync(path, MAX_IMAGE_BYTES + 1);
+    expect(await files.open(path)).toEqual({ kind: 'notice', notice: 'image-too-large' });
+    expect(await files.image(path)).toBeNull();
+    const svg = join(workspace, 'chart.svg');
+    writeFileSync(svg, '<svg/>');
+    expect((await files.open(svg)).kind).toBe('text');
+  });
+
   it('resolves presentation paths without granting outside files or escaping through links', async () => {
     const allowed = join(workspace, 'src', 'a.ts');
     symlinkSync(allowed, join(workspace, 'inside'));

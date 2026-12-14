@@ -16,6 +16,7 @@ function fakeBridge(onDisk: Record<string, string>) {
     open: vi.fn<FilesBridge['open']>((path) =>
       Promise.resolve<OpenedFile>({ kind: 'text', text: onDisk[path] ?? '', bom: false }),
     ),
+    followLink: vi.fn<FilesBridge['followLink']>(() => Promise.resolve('open')),
     save: vi.fn<FilesBridge['save']>(() => Promise.resolve({ saved: true })),
     watch: vi.fn<FilesBridge['watch']>(() => Promise.resolve()),
     onChange: (listener: (path: string) => void) => {

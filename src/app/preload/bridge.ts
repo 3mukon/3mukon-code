@@ -2,7 +2,13 @@ import type { AccountsList, ResetOutcome } from '../../accounts/shared/accounts'
 import type { BrowserTabState } from '../../browser/shared/browser';
 import type { BrowserBridge } from '../../browser/shared/view';
 import type { ComputerBridge } from '../../computer/shared/computer';
-import type { CloseAnswer, FileImage, OpenedFile, SaveResult } from '../../files/shared/files';
+import type {
+  CloseAnswer,
+  FileImage,
+  FileLinkResult,
+  OpenedFile,
+  SaveResult,
+} from '../../files/shared/files';
 import type { DroppedItem } from '../../panels/shared/panels';
 import type { ModelOption, ProviderId, SessionEvent } from '../../sessions/shared/events';
 import type {
@@ -253,6 +259,7 @@ export function createBridge(
     },
     files: {
       open: (path) => invoke(channels.files.open, path) as Promise<OpenedFile>,
+      followLink: (path) => invoke(channels.files.followLink, path) as Promise<FileLinkResult>,
       save: (path, text) => invoke(channels.files.save, path, text) as Promise<SaveResult>,
       watch: (paths) => invoke(channels.files.watch, paths) as Promise<void>,
       onChange: (listener) =>

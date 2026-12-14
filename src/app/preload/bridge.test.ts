@@ -171,6 +171,7 @@ describe('createBridge', () => {
     await bridge.sessions.saveImage(image);
     await bridge.sessions.imageMenu();
     await bridge.files.open('/Users/me/web/a.ts');
+    await bridge.files.followLink('/tmp/guide.png');
     await bridge.files.save('/Users/me/web/a.ts', 'a');
     await bridge.files.watch(['/Users/me/web/a.ts']);
     await bridge.files.confirmClose('a.ts');
@@ -226,6 +227,7 @@ describe('createBridge', () => {
       ['sessions:save-image', image],
       ['sessions:image-menu'],
       ['files:open', '/Users/me/web/a.ts'],
+      ['files:follow-link', '/tmp/guide.png'],
       ['files:save', '/Users/me/web/a.ts', 'a'],
       ['files:watch', ['/Users/me/web/a.ts']],
       ['files:confirm-close', 'a.ts'],

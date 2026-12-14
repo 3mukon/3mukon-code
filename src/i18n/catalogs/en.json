@@ -534,7 +534,16 @@
     }
   },
   "files": {
+    "preview": {
+      "message": "Preview a file outside your workspaces?",
+      "detail": "This file opens read-only. Closing the preview ends this permission.\n\n{{path}}",
+      "open": "Preview Once",
+      "readOnly": "Read-only preview",
+      "enlarge": "Double-click or press Return or Space to enlarge {{name}}"
+    },
     "notice": {
+      "imageTooLarge": "{{name}} is larger than the {{size}} image preview limit.",
+      "invalidImage": "{{name}} couldn’t be displayed as an image.",
       "binary": "{{name}} isn’t a text file, so it can’t be edited here.",
       "tooLarge": "{{name}} is larger than {{size}}, too large to edit here.",
       "missing": "{{name}} no longer exists.",

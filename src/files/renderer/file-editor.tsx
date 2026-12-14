@@ -1,12 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  MAX_EDITABLE_BYTES,
-  type FileNotice,
-  type FilesBridge,
-  type OpenedFile,
-  type SaveResult,
-} from '../shared/files';
+import { type FilesBridge, type OpenedFile, type SaveResult } from '../shared/files';
+import { FilePreview } from './file-preview';
 import { PHRASES } from './editor-setup';
 import { formatOf, type FileFormat } from './formats';
 import { parse, RenderedView, type FileView } from './rendered-view';
@@ -51,14 +46,6 @@ interface FileEditorProps {
   // Opens another file in a panel, as a link in a rendered Markdown file asks.
   onOpenFile?: ((path: string) => void) | undefined;
 }
-
-const noticeKeys = {
-  binary: 'files.notice.binary',
-  'too-large': 'files.notice.tooLarge',
-  missing: 'files.notice.missing',
-  unreadable: 'files.notice.unreadable',
-  outside: 'files.notice.outside',
-} as const satisfies Record<FileNotice, string>;
 
 // A file's panel body: the file in the editor, or a notice for a file it cannot edit, and, for a file in
 // a format that renders (ADR-0018), its rendered view in the editor's place while the panel shows it
@@ -136,6 +123,30 @@ export function FileEditor({
     ),
   );
 
+  // Only images opened under the editor's normal permissions follow changes on disk.
+  useEffect(() => {
+    if (opened?.kind !== 'image') return;
+    let live = true;
+    handOver({
+      unsaved: () => false,
+      save: () => Promise.resolve(true),
+      reread: () => {
+        bridge.open(path).then(
+          (file) => {
+            if (live) setOpened(file);
+          },
+          () => {
+            if (live) setOpened({ kind: 'notice', notice: 'unreadable' });
+          },
+        );
+      },
+    });
+    return () => {
+      live = false;
+      handOver(null);
+    };
+  }, [bridge, path, opened]);
+
   useEffect(() => {
     if (opened?.kind !== 'text' || host.current === null) return;
     let wait: ReturnType<typeof setTimeout> | undefined;
@@ -170,7 +181,7 @@ export function FileEditor({
     };
     const reread = async () => {
       const file = await bridge.open(path).catch(() => null);
-      if (file === null || editor.current !== shown) return;
+      if (file === null || file.kind === 'image' || editor.current !== shown) return;
       if (file.kind === 'notice') {
         if (file.notice === 'missing') setBar({ kind: 'deleted' });
         return;
@@ -209,18 +220,7 @@ export function FileEditor({
   };
 
   if (opened === null) return <div aria-busy="true" />;
-  if (opened.kind === 'notice') {
-    return (
-      <div className="grid place-items-center p-6">
-        <p className="max-w-sm text-center text-[12.5px] text-muted">
-          {t(noticeKeys[opened.notice], {
-            name,
-            size: `${String(MAX_EDITABLE_BYTES / 1024 / 1024)} MB`,
-          })}
-        </p>
-      </div>
-    );
-  }
+  if (opened.kind !== 'text') return <FilePreview file={opened} path={path} />;
   return (
     <div onKeyDown={onKeyDown} className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]">
       <div role="status">

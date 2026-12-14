@@ -1,19 +1,39 @@
-import { readFile, stat, writeFile } from 'node:fs/promises';
-import { MAX_EDITABLE_BYTES, type OpenedFile, type SaveResult } from '../shared/files';
+import { constants, open, realpath, writeFile } from 'node:fs/promises';
+import {
+  MAX_EDITABLE_BYTES,
+  MAX_IMAGE_BYTES,
+  type OpenedFile,
+  type SaveResult,
+} from '../shared/files';
 
-// A file's text, read as UTF-8: a file of no more than MAX_EDITABLE_BYTES, without a NUL byte and of
-// valid UTF-8, counts as text, and a byte order mark it starts with is left out and noted. Anything
-// else opens as a notice: a file larger than that, one of other bytes, one that is missing, and one
-// that cannot be read or is no file, such as a folder.
-export async function readText(path: string): Promise<OpenedFile> {
+// Read the resolved destination through one handle. Never follow a replacement link or block
+// on a pipe. Read at most one byte beyond the measured size, even if the file grows.
+export async function readContents(path: string, mediaType?: string): Promise<OpenedFile> {
+  const limit = mediaType === undefined ? MAX_EDITABLE_BYTES : MAX_IMAGE_BYTES;
+  const tooLarge = mediaType === undefined ? 'too-large' : 'image-too-large';
   try {
-    const info = await stat(path);
-    if (!info.isFile()) return notice('unreadable');
-    if (info.size > MAX_EDITABLE_BYTES) return notice('too-large');
-    const bytes = await readFile(path);
-    // The file may have grown since it was measured.
-    if (bytes.length > MAX_EDITABLE_BYTES) return notice('too-large');
-    return decoded(bytes) ?? notice('binary');
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || (await realpath(path)) !== path) return notice('unreadable');
+      if (info.size > limit) return notice(tooLarge);
+      const buffer = Buffer.alloc(info.size + 1);
+      let size = 0;
+      while (size < buffer.length) {
+        const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+        if (bytesRead === 0) break;
+        size += bytesRead;
+      }
+      if (size > limit) return notice(tooLarge);
+      if (size > info.size) return notice('unreadable');
+      const bytes = buffer.subarray(0, size);
+      if (mediaType !== undefined) {
+        return { kind: 'image', image: { mediaType, data: bytes.toString('base64') } };
+      }
+      return decoded(bytes) ?? notice('binary');
+    } finally {
+      await file.close();
+    }
   } catch (error) {
     return notice(codeOf(error) === 'ENOENT' ? 'missing' : 'unreadable');
   }

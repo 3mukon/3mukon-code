@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_EDITABLE_BYTES } from '../shared/files';
-import { readText, writeText } from './text-files';
+import { readContents, writeText } from './text-files';
 
 let root: string;
 beforeEach(() => {
@@ -25,10 +25,10 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe('readText', () => {
+describe('readContents', () => {
   it('reads UTF-8 text with its line breaks as they are', async () => {
     writeFileSync(join(root, 'a.ts'), 'const a = 1;\r\nconst é = 2;\r\n');
-    expect(await readText(join(root, 'a.ts'))).toEqual({
+    expect(await readContents(join(root, 'a.ts'))).toEqual({
       kind: 'text',
       text: 'const a = 1;\r\nconst é = 2;\r\n',
       bom: false,
@@ -37,22 +37,29 @@ describe('readText', () => {
 
   it('leaves out a byte order mark, and notes it', async () => {
     writeFileSync(join(root, 'bom.txt'), '﻿hé');
-    expect(await readText(join(root, 'bom.txt'))).toEqual({ kind: 'text', text: 'hé', bom: true });
+    expect(await readContents(join(root, 'bom.txt'))).toEqual({
+      kind: 'text',
+      text: 'hé',
+      bom: true,
+    });
   });
 
   it('opens a file with a NUL byte, or of bytes that are not UTF-8, as a notice', async () => {
     writeFileSync(join(root, 'nul.bin'), Buffer.from([0x61, 0x00, 0x62]));
     writeFileSync(join(root, 'latin1.txt'), Buffer.from([0x63, 0x61, 0x66, 0xe9]));
-    expect(await readText(join(root, 'nul.bin'))).toEqual({ kind: 'notice', notice: 'binary' });
-    expect(await readText(join(root, 'latin1.txt'))).toEqual({ kind: 'notice', notice: 'binary' });
+    expect(await readContents(join(root, 'nul.bin'))).toEqual({ kind: 'notice', notice: 'binary' });
+    expect(await readContents(join(root, 'latin1.txt'))).toEqual({
+      kind: 'notice',
+      notice: 'binary',
+    });
   });
 
   it('opens a file up to the editor’s size, and a larger one as a notice', async () => {
     writeFileSync(join(root, 'full.txt'), 'a'.repeat(MAX_EDITABLE_BYTES));
     writeFileSync(join(root, 'large.txt'), '');
     truncateSync(join(root, 'large.txt'), MAX_EDITABLE_BYTES + 1);
-    expect((await readText(join(root, 'full.txt'))).kind).toBe('text');
-    expect(await readText(join(root, 'large.txt'))).toEqual({
+    expect((await readContents(join(root, 'full.txt'))).kind).toBe('text');
+    expect(await readContents(join(root, 'large.txt'))).toEqual({
       kind: 'notice',
       notice: 'too-large',
     });
@@ -62,9 +69,15 @@ describe('readText', () => {
     mkdirSync(join(root, 'folder'));
     writeFileSync(join(root, 'secret.txt'), 'x');
     chmodSync(join(root, 'secret.txt'), 0o000);
-    expect(await readText(join(root, 'gone.txt'))).toEqual({ kind: 'notice', notice: 'missing' });
-    expect(await readText(join(root, 'folder'))).toEqual({ kind: 'notice', notice: 'unreadable' });
-    expect(await readText(join(root, 'secret.txt'))).toEqual({
+    expect(await readContents(join(root, 'gone.txt'))).toEqual({
+      kind: 'notice',
+      notice: 'missing',
+    });
+    expect(await readContents(join(root, 'folder'))).toEqual({
+      kind: 'notice',
+      notice: 'unreadable',
+    });
+    expect(await readContents(join(root, 'secret.txt'))).toEqual({
       kind: 'notice',
       notice: 'unreadable',
     });

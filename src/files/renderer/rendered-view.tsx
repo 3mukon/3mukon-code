@@ -10,7 +10,7 @@ import { parseData, parseTable, parseXml, type FileFormat, type ParseFailure } f
 export type FileView = 'rendered' | 'raw';
 
 interface RenderedViewProps {
-  bridge: Pick<FilesBridge, 'image'>;
+  bridge?: Pick<FilesBridge, 'image'>;
   // The file's absolute path, which its Markdown's links and images go from.
   path: string;
   format: FileFormat;
@@ -29,12 +29,6 @@ export function RenderedView({ bridge, path, format, text, onOpenFile }: Rendere
   const { t } = useTranslation();
   const folder = path.slice(0, path.lastIndexOf('/')) || '/';
   const parsed = useMemo(() => parse(format, text), [format, text]);
-  const image = useMemo(
-    () => (src: string, alt: string) => (
-      <LocalImage bridge={bridge} folder={folder} src={src} alt={alt} />
-    ),
-    [bridge, folder],
-  );
   const onLink = useMemo(
     () =>
       onOpenFile === undefined
@@ -44,6 +38,12 @@ export function RenderedView({ bridge, path, format, text, onOpenFile }: Rendere
             if (target !== null) onOpenFile(target);
           },
     [folder, onOpenFile],
+  );
+  const image = useMemo(
+    () => (src: string, alt: string) => (
+      <LocalImage bridge={bridge} folder={folder} src={src} alt={alt} onLink={onLink} />
+    ),
+    [bridge, folder, onLink],
   );
   if (parsed.kind === 'failed') {
     return (
@@ -123,8 +123,10 @@ function LocalImage({
   folder,
   src,
   alt,
+  onLink,
 }: {
-  bridge: Pick<FilesBridge, 'image'>;
+  bridge: Pick<FilesBridge, 'image'> | undefined;
+  onLink: ((href: string) => void) | undefined;
   folder: string;
   src: string;
   alt: string;
@@ -132,7 +134,7 @@ function LocalImage({
   const local = resolveFileLink(folder, src);
   const [data, setData] = useState<string | null>(src.startsWith('data:image/') ? src : null);
   useEffect(() => {
-    if (local === null) return;
+    if (local === null || bridge === undefined) return;
     let live = true;
     bridge.image(local).then(
       (image) => {
@@ -146,7 +148,14 @@ function LocalImage({
   }, [bridge, local]);
   if (data !== null) return <img src={data} alt={alt} className="my-2 inline-block max-w-full" />;
   return (
-    <a href={src} className="text-accent underline underline-offset-2">
+    <a
+      href={src}
+      onClick={(event) => {
+        event.preventDefault();
+        onLink?.(src);
+      }}
+      className="text-accent underline underline-offset-2"
+    >
       {alt === '' ? src : alt}
     </a>
   );

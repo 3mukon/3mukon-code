@@ -20,6 +20,8 @@ import {
 import { Request } from '../../approvals/renderer/requests';
 import { WaitingButton } from '../../approvals/renderer/waiting-button';
 import { nextWaiting } from '../../approvals/shared/waiting';
+import { FilePreview } from '../../files/renderer/file-preview';
+import type { OpenedFile } from '../../files/shared/files';
 import { resolveFileLink } from '../../files/renderer/rendered-view';
 import { useFileEditors } from '../../files/renderer/use-file-editors';
 import {
@@ -178,25 +180,56 @@ export function App({ bridge }: { bridge: Bridge }) {
   const area = useRef<PanelAreaHandle>(null);
   // Keep the callback stable across focus and layout changes so pressing a link in an unfocused
   // session cannot redraw its Markdown before the click. Check the live layout at click time.
-  const [openFile] = useState(() => (path: string) => {
-    const shown = panelsOf(panels.latest().layout).find(
-      (panel) => panel.content.kind === 'file' && panel.content.path === path,
-    );
-    if (shown !== undefined) panels.focus(shown.id);
-    else panels.open([{ kind: 'file', path }]);
+  const [files] = useState(() => {
+    // Key each snapshot by its panel's content object, never by path. Closing the panel
+    // releases it, and a later panel for the same path cannot reuse that approval.
+    const previews = new WeakMap<PanelContent, OpenedFile>();
+    const pending = new Set<string>();
+    const focus = (path: string) => {
+      const shown = panelsOf(panels.latest().layout).find(
+        (panel) => panel.content.kind === 'file' && panel.content.path === path,
+      );
+      if (shown === undefined) return false;
+      panels.focus(shown.id);
+      return true;
+    };
+    const open = (path: string, preview?: OpenedFile) => {
+      if (focus(path)) return;
+      const content: PanelContent = { kind: 'file', path };
+      if (preview !== undefined) previews.set(content, preview);
+      panels.open([content]);
+    };
+    const follow = (path: string) => {
+      if (focus(path) || pending.has(path)) return;
+      pending.add(path);
+      bridge.files
+        .followLink(path)
+        .then(
+          (result) => {
+            if (result !== 'cancel') open(path, result === 'open' ? undefined : result);
+          },
+          () => {
+            open(path, { kind: 'notice', notice: 'unreadable' });
+          },
+        )
+        .finally(() => {
+          pending.delete(path);
+        });
+    };
+    return { open, follow, previews };
   });
   const openItem = (item: TreeItem) => {
-    if (item.kind === 'file') openFile(item.path);
+    if (item.kind === 'file') files.open(item.path);
     else panels.open([contentOf(item)]);
   };
   const openFileLink = useCallback(
     (folder: string, href: string) => {
       const path = resolveFileLink(folder, href);
-      if (path !== null) openFile(path);
+      if (path !== null) files.follow(path);
     },
-    [openFile],
+    [files],
   );
-  const fileEditors = useFileEditors(bridge.files, { onOpenFile: openFile });
+  const fileEditors = useFileEditors(bridge.files, { onOpenFile: files.follow });
   // The session whose oldest waiting request takes the keyboard focus, each time the key changes.
   const [requestFocus, setRequestFocus] = useState<{ sessionId: string; key: number } | null>(null);
 
@@ -655,6 +688,14 @@ export function App({ bridge }: { bridge: Bridge }) {
     const from =
       panel.presented === undefined ? {} : { detail: sessionName(panel.presented.owner) };
     if (content.kind === 'file') {
+      const preview = files.previews.get(content);
+      if (preview !== undefined) {
+        return {
+          detail: t('files.preview.readOnly'),
+          detailTitle: content.path,
+          body: <FilePreview file={preview} path={content.path} onOpenFile={files.follow} />,
+        };
+      }
       const file = fileEditors.panel(panel.id, content.path);
       return {
         body: file.body,

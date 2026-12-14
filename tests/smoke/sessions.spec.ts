@@ -239,10 +239,90 @@ test('a session opens file links from its folder and reuses the editor with its 
     await window.keyboard.press('Meta+s');
     await expect(panel.getByText('Unsaved changes')).toHaveCount(0);
     await link('Outside').click();
-    await expect(window.getByText(/outside.md isn’t in a workspace/)).toBeVisible();
+    const question = window.getByRole('alertdialog');
+    await expect(question).toContainText(join(data, 'outside.md'));
+    await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await window.keyboard.press('Escape');
+    await expect(question).toHaveCount(0);
+    await expect(window.getByRole('region', { name: 'outside.md' })).toHaveCount(0);
     await link('Missing').click();
     await expect(window.getByText('missing.md no longer exists.')).toBeVisible();
     await expect(activity).toBeVisible();
+  }, '--lang=en-US');
+});
+
+test('a linked screenshot can be previewed once and enlarged without granting outside access', async () => {
+  await withApp(async (app) => {
+    const data = realpathSync(await app.evaluate(({ app }) => app.getPath('userData')));
+    const workspace = join(data, 'project');
+    mkdirSync(workspace);
+    const png = join(data, 'screen shot.png');
+    const window = await showReply(
+      app,
+      `![Screenshot](${pathToFileURL(png).pathname}) [Notes](../notes.md) [Local](local.png)`,
+      workspace,
+    );
+    // Use an image larger than a split panel to check scaling in the built window.
+    const screenshot = await window.screenshot({ scale: 'css' });
+    writeFileSync(png, screenshot);
+    writeFileSync(join(workspace, 'local.png'), screenshot);
+    writeFileSync(
+      join(data, 'notes.md'),
+      '# Outside notes\\n\\n![Another image](screen%20shot.png)',
+    );
+    await pickFolder(app, workspace);
+    await window.getByRole('button', { name: 'Add workspace' }).click();
+    await answerQuestion(window, 'Trust');
+    const link = (name: string) =>
+      window.getByRole('region', { name: 'Activity' }).getByRole('link', { name });
+    const preview = window.getByRole('region', { name: 'screen shot.png' });
+    const question = window.getByRole('alertdialog');
+    await link('Screenshot').click();
+    await expect(question).toContainText(png);
+    await expect(preview).toHaveCount(0);
+    await answerQuestion(window, 'Preview Once');
+    const image = preview.getByRole('button', { name: 'screen shot.png' });
+    await expect(image).toBeVisible();
+    const drawn = await image.locator('img').evaluate((img: HTMLImageElement) => ({
+      width: img.clientWidth,
+      height: img.clientHeight,
+      original: img.naturalWidth,
+      ratio: img.naturalWidth / img.naturalHeight,
+    }));
+    expect(drawn.width).toBeGreaterThan(0);
+    expect(drawn.width).toBeLessThan(drawn.original);
+    expect(Math.abs(drawn.height - drawn.width / drawn.ratio)).toBeLessThan(2);
+    await image.dblclick();
+    const enlarged = window.getByRole('dialog', { name: 'screen shot.png' });
+    await expect(enlarged).toBeVisible();
+    await window.keyboard.press('Escape');
+    await expect(enlarged).toHaveCount(0);
+    await image.press('Enter');
+    await expect(enlarged).toBeVisible();
+    await enlarged.getByRole('img').dblclick();
+    await expect(enlarged).toHaveCount(0);
+    await link('Screenshot').click();
+    await expect(preview).toHaveAttribute('aria-current', 'true');
+    await expect(question).toHaveCount(0);
+    await preview.getByRole('button', { name: 'Close panel' }).click();
+    await link('Screenshot').click();
+    await expect(question).toContainText(png);
+    await answerQuestion(window, 'Cancel');
+    await expect(preview).toHaveCount(0);
+    await link('Notes').click();
+    await answerQuestion(window, 'Preview Once');
+    const notes = window.getByRole('region', { name: 'notes.md' });
+    await expect(notes.getByRole('heading', { name: 'Outside notes' })).toBeVisible();
+    await expect(notes.getByRole('textbox')).toHaveCount(0);
+    await expect(notes.locator('img')).toHaveCount(0);
+    await expect(question).toHaveCount(0);
+    await notes.getByRole('link', { name: 'Another image' }).click();
+    await expect(question).toContainText(png);
+    await answerQuestion(window, 'Cancel');
+    await notes.getByRole('button', { name: 'Close panel' }).click();
+    await link('Local').click();
+    await expect(window.getByRole('button', { name: 'local.png' })).toBeVisible();
+    await expect(question).toHaveCount(0);
   }, '--lang=en-US');
 });
 

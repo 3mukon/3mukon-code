@@ -1,7 +1,7 @@
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, normalize } from 'node:path';
-import { MAX_IMAGE_BYTES, type FileImage, type OpenedFile, type SaveResult } from '../shared/files';
-import { readText, writeText } from './text-files';
+import type { FileImage, FileLinkResult, OpenedFile, SaveResult } from '../shared/files';
+import { readContents, writeText } from './text-files';
 import { FileWatcher } from './watch';
 
 // The images a rendered Markdown file shows, by their extensions.
@@ -15,6 +15,12 @@ const imageTypes: Record<string, string | undefined> = {
   '.bmp': 'image/bmp',
   '.svg': 'image/svg+xml',
 };
+
+// Keep SVG editable in a file panel. The other image formats have no text view.
+function readPanelFile(path: string): Promise<OpenedFile> {
+  const type = imageTypes[extname(path).toLowerCase()];
+  return readContents(path, type === 'image/svg+xml' ? undefined : type);
+}
 
 // The files the window's editors read, write and watch. Only some files are open to them: those
 // inside a workspace's folder, those dropped on the window from the Finder, and those an editor has
@@ -43,9 +49,28 @@ export class FileService {
 
   async open(path: string): Promise<OpenedFile> {
     if (!this.allows(path)) return { kind: 'notice', notice: 'outside' };
-    const file = await readText(path);
-    if (file.kind === 'text') this.granted.add(path);
+    const target = await realpath(path).catch(() => path);
+    if (!this.allows(target)) return { kind: 'notice', notice: 'outside' };
+    const file = await readPanelFile(target);
+    if (file.kind !== 'notice') this.granted.add(path);
     return file;
+  }
+
+  // Only an explicit link action reaches this question. Never add the answer to granted:
+  // editors, embedded images and the presentation host all consult that set.
+  async followLink(
+    path: string,
+    confirm: (target: string) => Promise<boolean>,
+  ): Promise<FileLinkResult> {
+    if (!plain(path)) return { kind: 'notice', notice: 'unreadable' };
+    const target = await realpath(path).catch(() => path);
+    if (this.allows(path) && this.allows(target)) return 'open';
+    if (!(await confirm(target))) return 'cancel';
+    // A link changed while the question was up. Its new destination was never approved.
+    if ((await realpath(path).catch(() => path)) !== target) {
+      return { kind: 'notice', notice: 'unreadable' };
+    }
+    return readPanelFile(target);
   }
 
   // Agent-directed presentation uses the editor's existing permission, after resolving links too.
@@ -66,17 +91,16 @@ export class FileService {
   async image(path: string): Promise<FileImage | null> {
     const mediaType = imageTypes[extname(path).toLowerCase()];
     if (mediaType === undefined || !this.allows(path)) return null;
-    try {
-      const info = await stat(path);
-      if (!info.isFile() || info.size > MAX_IMAGE_BYTES) return null;
-      return { mediaType, data: (await readFile(path)).toString('base64') };
-    } catch {
-      return null;
-    }
+    const target = await realpath(path).catch(() => null);
+    if (target === null || !this.allows(target)) return null;
+    const result = await readContents(target, mediaType);
+    return result.kind === 'image' ? result.image : null;
   }
 
   async save(path: string, text: string): Promise<SaveResult> {
     if (!this.allows(path)) return { saved: false, reason: 'outside' };
+    const target = await realpath(path).catch(() => path);
+    if (!this.allows(target)) return { saved: false, reason: 'outside' };
     return writeText(path, text);
   }
 
@@ -120,5 +144,7 @@ export class FileService {
 }
 
 function plain(path: string): boolean {
-  return isAbsolute(path) && normalize(path) === path && !path.endsWith('/');
+  return (
+    isAbsolute(path) && normalize(path) === path && !path.endsWith('/') && !path.includes('\0')
+  );
 }

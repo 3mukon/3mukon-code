@@ -64,7 +64,10 @@ export function QuestionDialog({ question, onAnswer }: QuestionDialogProps) {
       <p id={message} className="font-bold">
         {question.message}
       </p>
-      <p id={detail} className="mt-1 text-[12px] text-muted">
+      <p
+        id={detail}
+        className="mt-1 max-h-[50vh] overflow-y-auto text-[12px] whitespace-pre-wrap text-muted [overflow-wrap:anywhere]"
+      >
         {question.detail}
       </p>
       <div className="mt-4 flex flex-row-reverse gap-2">

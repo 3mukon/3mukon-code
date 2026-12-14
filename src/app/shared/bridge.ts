@@ -129,6 +129,7 @@ export const channels = {
   },
   files: {
     open: 'files:open',
+    followLink: 'files:follow-link',
     save: 'files:save',
     watch: 'files:watch',
     changed: 'files:changed',

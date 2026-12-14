@@ -135,6 +135,7 @@ function fakeBridge(
     },
     panels: { itemsAt: () => Promise.resolve([]) },
     files: {
+      followLink: () => Promise.resolve('open'),
       open: () => Promise.resolve({ kind: 'text', text: '', bom: false }),
       save: () => Promise.resolve({ saved: true }),
       watch: () => Promise.resolve(),

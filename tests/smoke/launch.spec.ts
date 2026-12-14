@@ -149,6 +149,7 @@ test('the page reaches the main process only through the bridge’s functions', 
           'files',
           [
             'confirmClose:function',
+            'followLink:function',
             'image:function',
             'onChange:function',
             'open:function',

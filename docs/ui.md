@@ -29,7 +29,7 @@ Each panel is a pane with a header, which can lie in the title bar, holding its 
 |---|---|---|
 | Session page | A new session's settings and composer; once its first message is sent, the session itself | DOC-mod-sessions |
 | Session | A session's activity, its approvals and questions in place, the notices of new messages from other sessions as the app's, the agent's shell blocks with Run and Run in Terminal Panel as icons shown under the pointer, and a run's output folded beneath the block (ADR-0046), its settings and composer; a child's first message, its task, named as its parent's (ADR-0036) | DOC-mod-sessions, DOC-mod-approvals |
-| File | A file rendered in its format, or its raw text in the editor, with a toggle between them at the header's end (ADR-0011, ADR-0018) | DOC-mod-files |
+| File | An image fitted to the panel, a read-only preview, or a document with an editor and a toggle for supported formats (ADR-0011, ADR-0018) | DOC-mod-files |
 | Terminal | The user's login shell in a folder, or a provider's sign-in command (ADR-0015, ADR-0016) | DOC-mod-terminal |
 | Archived sessions | The archived sessions, searchable, each unarchived or removed from its row | DOC-mod-sessions |
 | Accounts | Each provider's sign-in and its subscription's usage limits (ADR-0049) | DOC-mod-accounts |
@@ -86,7 +86,8 @@ The main process's menus and questions show in the page, in the app's own look, 
 - Tooltips are off at first and turn on in the settings: then they are the app's own, drawn in the page as a sheet of the paper under a dashed line, after the pointer rests half a second on a control or as the keyboard focuses it (ADR-0021). (DOC-mod-ui, DOC-mod-settings)
 - The appearance follows the Appearance setting: System, which follows macOS, Light or Dark.
 - The system's fonts, SF Pro and SF Mono, and Lucide's icons (ADR-0007).
-- Messages and Markdown files render with the same renderer, with math and highlighted code (ADR-0010, ADR-0018). Click a link or focus it and press Return. A web address opens in the default browser. If macOS cannot open it, the app offers Copy Link. In messages and Markdown files, a file link opens a panel or focuses the one already showing the file. Relative paths start in the session’s working folder or the Markdown file’s folder. The usual file permissions apply.
+- Messages and Markdown files render with the same renderer, with math and highlighted code (ADR-0010, ADR-0018). Click a link or focus it and press Return. A web address opens in the default browser. If macOS cannot open it, the app offers Copy Link. In messages and Markdown files, a file link opens a panel or focuses the one already showing the file. Relative paths start in the session’s working folder or the Markdown file’s folder. When a link goes outside the editor’s permissions, the window shows the full path and asks to preview just that file. Cancel keeps the layout intact. Preview Once opens a read-only snapshot. Closing it and following the link again requires another confirmation.
+- In an image panel, double-click or press Return or Space to enlarge the picture. Press Escape, click outside the picture or double-click again to close the enlarged view.
 - Markdown files and presented Markdown keep their text at a readable width, 46rem. A table may use the width inside the panel's padding, and scrolls horizontally when its columns need more room.
 
 ## Language

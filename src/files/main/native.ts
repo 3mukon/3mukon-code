@@ -3,8 +3,9 @@ import type { Translate } from '../../i18n/main/i18n';
 import type { Prompts } from '../../ui/shared/prompts';
 import type { CloseAnswer } from '../shared/files';
 
-// The question the files module asks in the main process.
+// Questions the files module asks in the main process.
 export interface FilesUi {
+  confirmPreview(path: string): Promise<boolean>;
   // Whether to save a file's changes before its panel closes.
   confirmClose(name: string): Promise<CloseAnswer>;
 }
@@ -14,6 +15,17 @@ export interface FilesUi {
 // Cancel, which Escape picks, and Don't Save apart from them.
 export function windowFilesUi(prompts: Prompts, t: Translate): FilesUi {
   return {
+    confirmPreview: async (path) =>
+      (await prompts.ask({
+        message: t('files.preview.message'),
+        detail: t('files.preview.detail', { path }),
+        answers: [
+          { id: 'preview', label: t('files.preview.open') },
+          { id: 'cancel', label: t('files.close.cancel') },
+        ],
+        defaultId: 'cancel',
+        cancelId: 'cancel',
+      })) === 'preview',
     confirmClose: async (name) => {
       const answer = await prompts.ask({
         message: t('files.close.message', { name }),
