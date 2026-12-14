@@ -61,9 +61,19 @@ describe('Markdown', () => {
     expect(screen.getByRole('link', { name: 'chart' }).getAttribute('href')).toBe('img/chart.png');
     fireEvent.click(screen.getByRole('link', { name: 'guide' }));
     expect(onLink).toHaveBeenCalledWith('docs/guide.md');
-    // A web link is left to the window, which opens it in the browser.
-    const web = fireEvent.click(screen.getByRole('link', { name: 'site' }));
-    expect(web).toBe(true);
+    // The window opens the web address without navigating the current page.
+    const web = screen.getByRole('link', { name: 'site' });
+    expect(web.getAttribute('target')).toBe('_blank');
+    expect(web.getAttribute('rel')).toBe('noopener noreferrer');
+    // Stand in for the window so the test browser never loads the site.
+    const follow = vi.fn();
+    const intercept = (event: MouseEvent) => {
+      if (!event.defaultPrevented) follow();
+      event.preventDefault();
+    };
+    document.addEventListener('click', intercept, { once: true });
+    fireEvent.click(web);
+    expect(follow).toHaveBeenCalledOnce();
     expect(onLink).toHaveBeenCalledOnce();
     rerender(
       <Markdown
@@ -72,6 +82,36 @@ describe('Markdown', () => {
       />,
     );
     expect(screen.getByTestId('drawn').textContent).toBe('chart:img/chart.png');
+  });
+
+  it('leaves unsupported addresses as text and keeps fragments on the page', () => {
+    const onLink = vi.fn();
+    render(
+      <Markdown
+        text="[unsafe](javascript:alert) [email](mailto:you@example.com) [network](//host/file) [remote](file://host/path) [note](#note)"
+        onLink={onLink}
+      />,
+    );
+    const note = screen.getByRole('link');
+    expect(note.getAttribute('href')).toBe('#note');
+    expect(note.hasAttribute('target')).toBe(false);
+    fireEvent.click(note);
+    expect(onLink).not.toHaveBeenCalled();
+  });
+
+  it('hands only the path of a local file URL to the caller and never loads it as an image', () => {
+    const onLink = vi.fn();
+    const image = vi.fn();
+    const text = '[Guide](file:///project/guide%20book.md#intro) ![Photo](file:///project/a.png)';
+    const { rerender } = render(<Markdown text={text} image={image} onLink={onLink} />);
+    expect(image).not.toHaveBeenCalled();
+    const guide = screen.getByRole('link', { name: 'Guide' });
+    expect(guide.getAttribute('href')).toBe('/project/guide%20book.md#intro');
+    expect(fireEvent.click(guide)).toBe(false);
+    expect(onLink).toHaveBeenCalledExactlyOnceWith('/project/guide%20book.md#intro');
+    rerender(<Markdown text={text} />);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByText('Guide')).toBeDefined();
   });
 
   it('sets a document’s blocks in a box whose style keeps its text at a readable width beside its tables', () => {

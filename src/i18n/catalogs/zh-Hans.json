@@ -6,6 +6,12 @@
     "hideTip": "隐藏边栏（⌘B）",
     "showTip": "显示边栏（⌘B）"
   },
+  "links": {
+    "failed": "无法在默认浏览器中打开链接。",
+    "detail": "你可以复制链接，粘贴到浏览器中重试。",
+    "copy": "复制链接",
+    "cancel": "取消"
+  },
   "workspaces": {
     "heading": "工作区",
     "add": "添加工作区",

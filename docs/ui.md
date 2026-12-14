@@ -86,7 +86,7 @@ The main process's menus and questions show in the page, in the app's own look, 
 - Tooltips are off at first and turn on in the settings: then they are the app's own, drawn in the page as a sheet of the paper under a dashed line, after the pointer rests half a second on a control or as the keyboard focuses it (ADR-0021). (DOC-mod-ui, DOC-mod-settings)
 - The appearance follows the Appearance setting: System, which follows macOS, Light or Dark.
 - The system's fonts, SF Pro and SF Mono, and Lucide's icons (ADR-0007).
-- Messages and Markdown files render with the same renderer, with math and highlighted code (ADR-0010, ADR-0018).
+- Messages and Markdown files render with the same renderer, with math and highlighted code (ADR-0010, ADR-0018). Click a link or focus it and press Return. A web address opens in the default browser. If macOS cannot open it, the app offers Copy Link. In messages and Markdown files, a file link opens a panel or focuses the one already showing the file. Relative paths start in the session’s working folder or the Markdown file’s folder. The usual file permissions apply.
 - Markdown files and presented Markdown keep their text at a readable width, 46rem. A table may use the width inside the panel's padding, and scrolls horizontally when its columns need more room.
 
 ## Language

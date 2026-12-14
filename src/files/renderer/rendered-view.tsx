@@ -40,7 +40,7 @@ export function RenderedView({ bridge, path, format, text, onOpenFile }: Rendere
       onOpenFile === undefined
         ? undefined
         : (href: string) => {
-            const target = resolve(folder, href);
+            const target = resolveFileLink(folder, href);
             if (target !== null) onOpenFile(target);
           },
     [folder, onOpenFile],
@@ -129,8 +129,7 @@ function LocalImage({
   src: string;
   alt: string;
 }) {
-  const local =
-    src.startsWith('data:') || /^[a-z][\w+.-]*:/i.test(src) ? null : resolve(folder, src);
+  const local = resolveFileLink(folder, src);
   const [data, setData] = useState<string | null>(src.startsWith('data:image/') ? src : null);
   useEffect(() => {
     if (local === null) return;
@@ -153,17 +152,17 @@ function LocalImage({
   );
 }
 
-// A link's or an image's path as an absolute path from the file's folder, its query and fragment left
-// out; null for a link elsewhere, such as on the web, or within the text.
-export function resolve(folder: string, href: string): string | null {
-  if (href.startsWith('#') || /^[a-z][\w+.-]*:/i.test(href)) return null;
+// Resolve a Markdown path from the session's working folder or the document's parent folder.
+// Strip the query and fragment before decoding so an escaped # or ? stays in the filename.
+export function resolveFileLink(folder: string, href: string): string | null {
+  if (/^[a-z][\w+.-]*:/i.test(href)) return null;
   let path: string;
   try {
-    path = decodeURI(href.replace(/[?#].*$/, ''));
+    path = decodeURIComponent(href.replace(/[?#].*$/, ''));
   } catch {
     return null;
   }
-  if (path === '') return null;
+  if (path === '' || path.startsWith('//') || path.includes('\0')) return null;
   const parts = (path.startsWith('/') ? path : `${folder}/${path}`).split('/');
   const resolved: string[] = [];
   for (const part of parts) {

@@ -20,6 +20,7 @@ import {
 import { Request } from '../../approvals/renderer/requests';
 import { WaitingButton } from '../../approvals/renderer/waiting-button';
 import { nextWaiting } from '../../approvals/shared/waiting';
+import { resolveFileLink } from '../../files/renderer/rendered-view';
 import { useFileEditors } from '../../files/renderer/use-file-editors';
 import {
   contentOf,
@@ -175,12 +176,27 @@ export function App({ bridge }: { bridge: Bridge }) {
     return made;
   };
   const area = useRef<PanelAreaHandle>(null);
-  // The file editors, whose rendered Markdown opens the files it links to in panels.
-  const fileEditors = useFileEditors(bridge.files, {
-    onOpenFile: (path) => {
-      openItem({ kind: 'file', path });
-    },
+  // Keep the callback stable across focus and layout changes so pressing a link in an unfocused
+  // session cannot redraw its Markdown before the click. Check the live layout at click time.
+  const [openFile] = useState(() => (path: string) => {
+    const shown = panelsOf(panels.latest().layout).find(
+      (panel) => panel.content.kind === 'file' && panel.content.path === path,
+    );
+    if (shown !== undefined) panels.focus(shown.id);
+    else panels.open([{ kind: 'file', path }]);
   });
+  const openItem = (item: TreeItem) => {
+    if (item.kind === 'file') openFile(item.path);
+    else panels.open([contentOf(item)]);
+  };
+  const openFileLink = useCallback(
+    (folder: string, href: string) => {
+      const path = resolveFileLink(folder, href);
+      if (path !== null) openFile(path);
+    },
+    [openFile],
+  );
+  const fileEditors = useFileEditors(bridge.files, { onOpenFile: openFile });
   // The session whose oldest waiting request takes the keyboard focus, each time the key changes.
   const [requestFocus, setRequestFocus] = useState<{ sessionId: string; key: number } | null>(null);
 
@@ -346,14 +362,6 @@ export function App({ bridge }: { bridge: Bridge }) {
     sessions.sessions.find((session) => session.id === id) ??
     sessions.shown.find((session) => session.id === id) ??
     (opening?.id === id ? opening : undefined);
-
-  const openItem = (item: TreeItem) => {
-    const shown = panelsOf(panels.layout).find(
-      (panel) => panel.content.kind === 'file' && panel.content.path === item.path,
-    );
-    if (item.kind === 'file' && shown !== undefined) panels.focus(shown.id);
-    else panels.open([contentOf(item)]);
-  };
 
   // A session's name, as its panel's header gives it, for what it presents.
   const sessionName = (id: string): string => {
@@ -852,6 +860,7 @@ export function App({ bridge }: { bridge: Bridge }) {
           {...(summary === undefined ? {} : { summary })}
           {...(summary?.parent === undefined ? {} : { parentTitle: sessionName(summary.parent) })}
           accounts={accountViews}
+          onFileLink={openFileLink}
           commands={commandsFor(content.folder, panel.id)}
           {...(sessionId === null
             ? {}

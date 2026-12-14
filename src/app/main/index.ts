@@ -328,7 +328,7 @@ void app
     if (!app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), 'resources', 'dock-icon.png'));
     // A window whose editors hold unsaved changes asks before it closes.
     const openWindow = () => {
-      keepUnsavedChanges(createMainWindow(settings.get(), backgroundSmoke), t);
+      keepUnsavedChanges(createMainWindow(settings.get(), backgroundSmoke, t), t);
     };
     setup.start();
     openWindow();

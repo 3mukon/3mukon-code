@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../../i18n/renderer/i18n';
 import type { FilesBridge } from '../shared/files';
 import { PAGE } from './data-tree';
-import { RenderedView, resolve, ViewToggle } from './rendered-view';
+import { RenderedView, resolveFileLink, ViewToggle } from './rendered-view';
 
 beforeAll(() => {
   initI18n(['en-US']);
@@ -16,15 +16,21 @@ const bridge = () => ({
   ),
 });
 
-describe('resolve', () => {
+describe('resolveFileLink', () => {
   it('takes a link’s path from the file’s folder, leaving out its query and fragment', () => {
-    expect(resolve('/w/docs', 'guide.md')).toBe('/w/docs/guide.md');
-    expect(resolve('/w/docs', './img/a%20b.png?raw=1#top')).toBe('/w/docs/img/a b.png');
-    expect(resolve('/w/docs', '../README.md')).toBe('/w/README.md');
-    expect(resolve('/w/docs', '/etc/hosts')).toBe('/etc/hosts');
-    expect(resolve('/w/docs', 'https://example.com/a.md')).toBeNull();
-    expect(resolve('/w/docs', '#usage')).toBeNull();
+    expect(resolveFileLink('/w/docs', 'guide.md')).toBe('/w/docs/guide.md');
+    expect(resolveFileLink('/w/docs', './img/a%20b.png?raw=1#top')).toBe('/w/docs/img/a b.png');
+    expect(resolveFileLink('/w/docs', '../README.md')).toBe('/w/README.md');
+    expect(resolveFileLink('/w/docs', '/etc/hosts')).toBe('/etc/hosts');
+    expect(resolveFileLink('/w/docs', 'a%23b%3F.md#L3')).toBe('/w/docs/a#b?.md');
   });
+
+  it.each(['https://example.com/a.md', '#usage', '?raw', '//host/path', 'bad%zz', 'a%00b'])(
+    'ignores %s',
+    (href) => {
+      expect(resolveFileLink('/w/docs', href)).toBeNull();
+    },
+  );
 });
 
 describe('RenderedView', () => {

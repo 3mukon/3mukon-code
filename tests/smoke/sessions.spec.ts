@@ -1,6 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { pathToFileURL } from 'node:url';
+import { expect, test, type ElectronApplication } from '@playwright/test';
 import { channels } from '../../src/app/shared/bridge';
 import {
   initialSessionState,
@@ -8,7 +9,7 @@ import {
   type TimelineItem,
 } from '../../src/sessions/shared/session-state';
 import type { SessionSummary } from '../../src/sessions/shared/sessions';
-import { answerQuestion, dataFolder, launch, withApp } from './app';
+import { answerQuestion, dataFolder, launch, pickFolder, withApp } from './app';
 
 // A session that the main process lists and gives in place of the host's, so that no provider runs: a
 // long timeline of messages and tool calls, each with text for VoiceOver alone.
@@ -137,6 +138,112 @@ test('a long session scrolls within its page, and the window’s page itself nev
     await expect.poll(async () => (await page()).scrolled).toBe(0);
     await expect(window.getByRole('textbox', { name: 'Message' })).toBeInViewport();
   });
+});
+
+// Only the conversation is synthetic. Link handling, including the editor's permissions, is real.
+async function showReply(app: ElectronApplication, text: string, cwd = summary.cwd) {
+  const window = await app.firstWindow();
+  await window.getByRole('heading', { name: 'Sessions' }).waitFor();
+  const message: TimelineItem = { type: 'message', id: 'reply', role: 'agent', text };
+  await app.evaluate(
+    ({ ipcMain }, answers) => {
+      for (const [channel, answer] of answers) {
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, () => answer);
+      }
+    },
+    [
+      [channels.sessions.list, { sessions: [{ ...summary, cwd }], archived: 0, shown: [] }],
+      [
+        channels.sessions.snapshot,
+        { seq: 0, state: { ...initialSessionState(), timeline: [message] } },
+      ],
+    ] as const,
+  );
+  await window.reload();
+  await window.getByRole('button', { name: /Long session/ }).click();
+  return window;
+}
+
+test('a session hands web links to the browser without navigating the app', async () => {
+  const web = 'https://example.com/docs?q=hello#intro';
+  const local = 'http://localhost:3000/start';
+  const image = 'https://example.com/photo.png';
+  await withApp(async (app) => {
+    const window = await showReply(app, `[Site](${web}) and ${local} and ![Photo](${image})`);
+    // Never launch a real browser or touch the user's clipboard. Fail the last handoff.
+    const opened = await app.evaluateHandle(({ shell, clipboard }, unavailable) => {
+      const urls: string[] = [];
+      shell.openExternal = (url) => {
+        urls.push(url);
+        return url === unavailable ? Promise.reject(new Error('No browser')) : Promise.resolve();
+      };
+      clipboard.writeText = (text) => {
+        urls.push(`copied ${text}`);
+        return Promise.resolve();
+      };
+      return urls;
+    }, image);
+    const activity = window.getByRole('region', { name: 'Activity' });
+    await activity.getByRole('link', { name: 'Site' }).click();
+    await expect.poll(() => opened.jsonValue()).toEqual([web]);
+    await activity.getByRole('link', { name: local }).press('Enter');
+    await expect.poll(() => opened.jsonValue()).toEqual([web, local]);
+    await activity.getByRole('link', { name: 'Photo' }).click();
+    await expect.poll(() => opened.jsonValue()).toEqual([web, local, image]);
+    await expect(window.getByRole('alertdialog')).toContainText('default browser');
+    await answerQuestion(window, 'Copy Link');
+    await expect.poll(() => opened.jsonValue()).toEqual([web, local, image, `copied ${image}`]);
+    await expect(activity).toBeVisible();
+    expect(app.windows()).toHaveLength(1);
+  }, '--lang=en-US');
+});
+
+test('a session opens file links from its folder and reuses the editor with its edits', async () => {
+  await withApp(async (app) => {
+    const data = await app.evaluate(({ app }) => app.getPath('userData'));
+    const workspace = join(realpathSync(data), 'project');
+    const folder = join(workspace, 'src');
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, '示例 file.ts');
+    writeFileSync(path, 'const original = 1;');
+    const window = await showReply(
+      app,
+      [
+        '[Relative](./示例%20file.ts?raw=1#L1)',
+        `[Absolute](${encodeURI(path)})`,
+        `[Local URL](${pathToFileURL(path).href})`,
+        '[Outside](../../outside.md)',
+        '[Missing](../missing.md)',
+      ].join(' '),
+      folder,
+    );
+    await pickFolder(app, workspace);
+    await window.getByRole('button', { name: 'Add workspace' }).click();
+    await answerQuestion(window, 'Trust');
+    const activity = window.getByRole('region', { name: 'Activity' });
+    const link = (name: string) => activity.getByRole('link', { name });
+    await link('Relative').click();
+    const panel = window.getByRole('region', { name: '示例 file.ts' });
+    const editor = panel.getByRole('textbox', { name: '示例 file.ts' });
+    await expect(editor).toContainText('const original = 1;');
+    await editor.click();
+    await window.keyboard.type('edit');
+    await expect(panel.getByText('Unsaved changes')).toBeVisible();
+    await link('Absolute').click();
+    await expect(panel).toHaveAttribute('aria-current', 'true');
+    await link('Local URL').press('Enter');
+    await expect(panel).toHaveAttribute('aria-current', 'true');
+    await expect(editor).toContainText('edit');
+    await editor.focus();
+    await window.keyboard.press('Meta+s');
+    await expect(panel.getByText('Unsaved changes')).toHaveCount(0);
+    await link('Outside').click();
+    await expect(window.getByText(/outside.md isn’t in a workspace/)).toBeVisible();
+    await link('Missing').click();
+    await expect(window.getByText('missing.md no longer exists.')).toBeVisible();
+    await expect(activity).toBeVisible();
+  }, '--lang=en-US');
 });
 
 test('a session waiting on the user shows beside the window buttons, and its approval is answered in place', async () => {

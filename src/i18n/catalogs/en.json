@@ -6,6 +6,12 @@
     "hideTip": "Hide Sidebar (⌘B)",
     "showTip": "Show Sidebar (⌘B)"
   },
+  "links": {
+    "failed": "Couldn’t open the link in your default browser.",
+    "detail": "Copy the address and paste it into a browser to try again.",
+    "copy": "Copy Link",
+    "cancel": "Cancel"
+  },
   "workspaces": {
     "heading": "Workspaces",
     "add": "Add workspace",

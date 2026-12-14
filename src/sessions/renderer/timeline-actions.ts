@@ -3,12 +3,11 @@ import type { MessageImage } from '../shared/events';
 import type { SessionsBridge } from '../shared/sessions';
 import { pngOf } from './image-input';
 
-// What a session page's timeline and composer do through the bridge: put a message's text on the
-// clipboard, and offer an image's menu, which copies the image, as a PNG, or saves it. Outside a page,
-// as in a test that gives none, they do nothing.
+// The bridge handles copying and saving. The page can also open a file linked from a message.
 export interface TimelineActions {
   copyText(text: string): void;
   imageMenu(image: MessageImage): void;
+  openFileLink?: (href: string) => void;
 }
 
 export const TimelineActionsContext = createContext<TimelineActions>({

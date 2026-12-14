@@ -92,6 +92,8 @@ interface SessionPageProps {
   summary?: SessionSummary;
   // Called with the app's id for the session once the page has started it.
   onStarted: (id: string) => void;
+  // The app opens a file linked from a message, relative to this session's working folder.
+  onFileLink?: (folder: string, href: string) => void;
   // Shows the session's approvals and questions in its activity, with what answers them.
   renderRequest?: RenderRequest;
   // Shows, under a tool call in its activity, what the app knows of it, such as a presentation.
@@ -136,6 +138,7 @@ export function SessionPage({
   sessionId,
   summary,
   onStarted,
+  onFileLink,
   renderRequest,
   renderToolExtra,
   renderToolCall,
@@ -156,7 +159,15 @@ export function SessionPage({
   const remembered = useRemembered(bridge, folder);
   const [draft, setDraft] = useState('');
   const attachments = useAttachments();
-  const actions = useMemo(() => timelineActions(bridge), [bridge]);
+  const actions = useMemo(() => {
+    const page = timelineActions(bridge);
+    if (onFileLink !== undefined) {
+      page.openFileLink = (href) => {
+        onFileLink(folder, href);
+      };
+    }
+    return page;
+  }, [bridge, folder, onFileLink]);
   // The first message, with its images and the settings the session starts with, while the session
   // starts, and a message to a session that is not running while it resumes.
   const [starting, setStarting] = useState<{

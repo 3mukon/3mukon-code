@@ -16,16 +16,14 @@ import { withMathDelimiters } from './math-delimiters';
 // An image carried in a data URL.
 const dataImage = /^data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/;
 
-// A link the window opens in the browser.
-const webLink = /^(https?|mailto):/i;
+// The window hands new-window requests to the browser without starting a navigation of the app.
+const webLink = /^https?:/i;
 
 export interface MarkdownProps {
   text: string;
-  // Draws an image of the text, by its address and alternative text; without it, an image is a link
-  // to its address, never fetched.
+  // Draws local or embedded images. An image left undrawn or on the web becomes a link.
   image?: (src: string, alt: string) => ReactNode;
-  // Follows a link that is neither a web link nor a link within the text, such as a path to another
-  // file; without it, the window leaves such a link alone.
+  // Opens a file path. Without this callback a file link shows as text.
   onLink?: (href: string) => void;
   // A document's look, as a file shows: headings each a size of its own, and text at a readable width
   // beside tables that may take the whole width; otherwise the activity's, at the text's size.
@@ -45,20 +43,26 @@ function componentsFor({
   document = false,
   codeBlock,
 }: Omit<MarkdownProps, 'text'>): Components {
-  const link = (href: string | undefined, children: ReactNode) => (
-    <a
-      href={href}
-      onClick={(event) => {
-        if (onLink === undefined || href === undefined) return;
-        if (webLink.test(href) || href.startsWith('#')) return;
-        event.preventDefault();
-        onLink(href);
-      }}
-      className="text-accent underline underline-offset-2"
-    >
-      {children}
-    </a>
-  );
+  const link = (href: string | undefined, children: ReactNode) => {
+    if (!href || href.startsWith('//')) return children;
+    const web = webLink.test(href);
+    const file = !web && !href.startsWith('#');
+    if (file && (onLink === undefined || /^[a-z][\w+.-]*:/i.test(href))) return children;
+    return (
+      <a
+        href={href}
+        {...(web ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+        onClick={(event) => {
+          if (!file) return;
+          event.preventDefault();
+          onLink?.(href);
+        }}
+        className="text-accent underline underline-offset-2"
+      >
+        {children}
+      </a>
+    );
+  };
   return {
     p: ({ children }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
     ...(document
@@ -129,8 +133,8 @@ function componentsFor({
     img: ({ src, alt }) => {
       const address = typeof src === 'string' ? src : '';
       if (address === '') return null;
-      if (image !== undefined) return image(address, alt ?? '');
-      return link(address, alt === undefined || alt === '' ? address : alt);
+      const drawn = webLink.test(address) ? undefined : image?.(address, alt ?? '');
+      return drawn ?? link(address, alt === undefined || alt === '' ? address : alt);
     },
   };
 }
@@ -155,9 +159,15 @@ function languageOf(code: Element | undefined): string | undefined {
   return typeof named === 'string' ? named.slice('language-'.length) : undefined;
 }
 
-// Addresses as react-markdown keeps them, and an image's data URL besides.
-const urlTransform: UrlTransform = (url, key, node) =>
-  key === 'src' && node.tagName === 'img' && dataImage.test(url) ? url : defaultUrlTransform(url);
+// A local file URL supplies only its absolute path to the file handler. Never allow a host,
+// pass a file scheme to the window or enable file URLs as image sources.
+const urlTransform: UrlTransform = (url, key, node) => {
+  if (key === 'href' && node.tagName === 'a' && /^file:\/\/\/(?!\/)/i.test(url)) {
+    return url.slice('file://'.length);
+  }
+  if (key === 'src' && node.tagName === 'img' && dataImage.test(url)) return url;
+  return defaultUrlTransform(url);
+};
 
 // Math set by KaTeX: an error shows in place, in the removed lines' red, rather than stopping the
 // text, and commands that would load or link anything are refused (KaTeX's trust stays off).

@@ -1,9 +1,11 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, clipboard, shell } from 'electron';
+import type { Translate } from '../../i18n/main/i18n';
 import type { AppSettings } from '../../settings/shared/settings';
 import { settingsSwitch } from '../shared/bridge';
 import { isWebUrl } from './links';
+import { windowPrompts } from './prompts';
 
 // The page the window shows: electron-vite dev serves the renderer and sets this variable, which a
 // packaged app ignores; otherwise the built page.
@@ -14,7 +16,11 @@ export function pageUrl(): string {
 }
 
 // The app's window, whose page starts in the settings given, the language among them.
-export function createMainWindow(settings: AppSettings, backgroundSmoke: boolean): BrowserWindow {
+export function createMainWindow(
+  settings: AppSettings,
+  backgroundSmoke: boolean,
+  t: Translate,
+): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -48,6 +54,27 @@ export function createMainWindow(settings: AppSettings, backgroundSmoke: boolean
 
   // The window only ever shows the app's own page: it opens no other windows and navigates nowhere
   // else, and web links go to the default browser instead.
+  const openWebLink = (url: string) => {
+    if (!isWebUrl(url)) return;
+    void shell
+      .openExternal(url)
+      .catch(async () => {
+        const answer = await windowPrompts(window).ask({
+          message: t('links.failed'),
+          detail: t('links.detail'),
+          answers: [
+            { id: 'copy', label: t('links.copy') },
+            { id: 'cancel', label: t('links.cancel') },
+          ],
+          defaultId: 'cancel',
+          cancelId: 'cancel',
+        });
+        if (answer === 'copy') await clipboard.writeText(url);
+      })
+      .catch(() => {
+        console.error('Could not offer or copy the web address.');
+      });
+  };
   window.webContents.setWindowOpenHandler(({ url }) => {
     openWebLink(url);
     return { action: 'deny' };
@@ -59,8 +86,4 @@ export function createMainWindow(settings: AppSettings, backgroundSmoke: boolean
 
   void window.loadURL(pageUrl());
   return window;
-}
-
-function openWebLink(url: string): void {
-  if (isWebUrl(url)) void shell.openExternal(url);
 }
