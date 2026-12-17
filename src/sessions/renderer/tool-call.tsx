@@ -1,25 +1,32 @@
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Bot,
   Brain,
   ChevronRight,
+  CircleCheck,
+  CirclePause,
   CircleStop,
   Cpu,
   FileText,
   FolderInput,
   GitBranchPlus,
   Globe,
+  Hourglass,
   Inbox,
   LayoutPanelLeft,
   ListChecks,
+  ListPlus,
   ListTree,
   MailOpen,
+  MessagesSquare,
   Monitor,
   PackageSearch,
   PanelRightClose,
   PanelRightOpen,
   PanelsTopLeft,
   Pencil,
+  Play,
   Plug,
   Pointer,
   RefreshCw,
@@ -31,7 +38,7 @@ import {
   Wrench,
 } from '../../ui/renderer/icons';
 import { Tag } from '../../ui/renderer/tag';
-import type { FileChange, ToolKind, ToolStatus } from '../shared/events';
+import type { FileChange, ToolAction, ToolKind, ToolStatus } from '../shared/events';
 import type { ToolItem } from '../shared/session-state';
 import { toolWords, type McpCall } from '../shared/tools';
 import { DiffView, linesChanged } from './diff-view';
@@ -49,6 +56,21 @@ const kindIcons: Record<ToolKind, typeof Pencil> = {
   fetch: Globe,
   switch_mode: ToggleRight,
   other: Wrench,
+};
+
+const actionIcons: Record<ToolAction, typeof Pencil> = {
+  'start-agent': GitBranchPlus,
+  'message-agent': Send,
+  'resume-agent': Play,
+  wait: Hourglass,
+  'close-agent': CircleStop,
+  'follow-up': ListPlus,
+  'interrupt-agent': CirclePause,
+  'list-agents': ListTree,
+  'agent-started': Bot,
+  'agent-interacted': MessagesSquare,
+  'agent-interrupted': CirclePause,
+  'agent-completed': CircleCheck,
 };
 
 // The icon of each of the app's own tools beside the browser's and the computer's, by what the tool
@@ -70,8 +92,7 @@ const appIcons: Partial<Record<string, typeof Pencil>> = {
   automation_capabilities: ListChecks,
 };
 
-// The icon a call shows: for a search of the agent's tools its own; for the app's browser and computer
-// tools their family's, or a pointer for a click; for the app's other tools their own; for another server's tool a plug; else its kind's.
+// A native call can name a more specific action than its kind. MCP calls have their own icons.
 function iconOf(item: ToolItem, family: 'browser' | 'computer' | undefined): typeof Pencil {
   // A search of the agent's own tools, apart from a search of files or the web.
   if (item.toolSearch === true) return PackageSearch;
@@ -83,7 +104,9 @@ function iconOf(item: ToolItem, family: 'browser' | 'computer' | undefined): typ
   if (call?.app === true) {
     return appIcons[call.action ?? call.tool] ?? appIcons[call.tool] ?? kindIcons[item.kind];
   }
-  return call === undefined ? kindIcons[item.kind] : Plug;
+  if (call !== undefined) return Plug;
+  const icon = item.action === undefined ? undefined : actionIcons[item.action];
+  return icon ?? kindIcons[item.kind];
 }
 
 // The icon's colour tells how far a call has gone.

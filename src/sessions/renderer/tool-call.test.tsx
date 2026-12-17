@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { initI18n } from '../../i18n/renderer/i18n';
 import type { FileChange } from '../shared/events';
-import type { ToolItem } from '../shared/session-state';
+import { applyEvent, initialSessionState, type ToolItem } from '../shared/session-state';
 import { FileChangeEntry, ToolCall } from './tool-call';
 
 beforeAll(() => {
@@ -146,6 +146,48 @@ describe('ToolCall', () => {
     expect(screen.getByText('ls')).toBeDefined();
     rerender(<ToolCall item={tool({ kind: 'fetch' })} />);
     expect(screen.getByText('Fetch', { selector: '.truncate' })).toBeDefined();
+  });
+});
+
+describe('ToolCall’s native actions', () => {
+  it('keeps a native action’s icon through status updates and never guesses it from a title', () => {
+    const running = applyEvent(initialSessionState(), {
+      type: 'tool',
+      id: 'w',
+      kind: 'other',
+      action: 'wait',
+      title: 'wait',
+      status: 'running',
+    });
+    const ended = applyEvent(running, { type: 'tool', id: 'w', status: 'failed' });
+    const [waiting] = running.timeline;
+    const [failed] = ended.timeline;
+    if (waiting?.type !== 'tool' || failed?.type !== 'tool') throw new Error('Missing call');
+    const { container, rerender } = render(<ToolCall item={waiting} />);
+    expect(container.querySelector('svg.lucide-hourglass.text-run')).toBeTruthy();
+    rerender(<ToolCall item={failed} />);
+    expect(container.querySelector('svg.lucide-hourglass.text-del')).toBeTruthy();
+    rerender(<ToolCall item={tool({ title: 'wait' })} />);
+    expect(container.querySelector('svg.lucide-wrench')).toBeTruthy();
+  });
+
+  it.each([
+    ['start-agent', 'git-branch-plus'],
+    ['message-agent', 'send'],
+    ['resume-agent', 'play'],
+    ['close-agent', 'circle-stop'],
+    ['follow-up', 'list-plus'],
+    ['interrupt-agent', 'circle-pause'],
+    ['list-agents', 'list-tree'],
+    ['agent-started', 'bot'],
+    ['agent-interacted', 'messages-square'],
+    ['agent-interrupted', 'circle-pause'],
+    ['agent-completed', 'circle-check'],
+  ] as const)('marks %s with its own decorative icon', (action, icon) => {
+    const { container } = render(<ToolCall item={tool({ action, title: 'Activity' })} />);
+    expect(container.querySelector('svg')?.classList.contains(`lucide-${icon}`)).toBe(true);
+    expect(container.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByText('Activity')).toBeDefined();
   });
 });
 

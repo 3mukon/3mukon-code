@@ -59,6 +59,11 @@ import {
   Square as LucideSquare,
   SquareTerminal as LucideSquareTerminal,
   CornerDownLeft as LucideCornerDownLeft,
+  Bot as LucideBot,
+  CircleCheck as LucideCircleCheck,
+  Hourglass as LucideHourglass,
+  ListPlus as LucideListPlus,
+  MessagesSquare as LucideMessagesSquare,
   type LucideIcon,
   type LucideProps,
 } from 'lucide-react';
@@ -132,3 +137,8 @@ export const Play = decorative(LucidePlay);
 export const Square = decorative(LucideSquare);
 export const SquareTerminal = decorative(LucideSquareTerminal);
 export const CornerDownLeft = decorative(LucideCornerDownLeft);
+export const Bot = decorative(LucideBot);
+export const CircleCheck = decorative(LucideCircleCheck);
+export const Hourglass = decorative(LucideHourglass);
+export const ListPlus = decorative(LucideListPlus);
+export const MessagesSquare = decorative(LucideMessagesSquare);

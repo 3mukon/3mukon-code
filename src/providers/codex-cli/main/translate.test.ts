@@ -332,7 +332,7 @@ describe('Translator.live', () => {
   });
 });
 
-describe('MCP and dynamic tool calls', () => {
+describe('MCP and native tool calls', () => {
   it('names an MCP tool’s call by its server and tool, the app’s own with what it acts on', () => {
     const item = {
       type: 'mcpToolCall',
@@ -375,7 +375,7 @@ describe('MCP and dynamic tool calls', () => {
     const live = (item: unknown) =>
       new Translator(cwd).live('item/completed', { ...turn, item: item as ThreadItem });
     expect(live({ type: 'sleep', id: 's1', durationMs: 30_000 })).toMatchObject([
-      { type: 'tool', id: 's1', title: 'clock.sleep 30 s', status: 'completed' },
+      { type: 'tool', id: 's1', action: 'wait', title: 'clock.sleep 30 s', status: 'completed' },
     ]);
     expect(
       live({
@@ -390,7 +390,15 @@ describe('MCP and dynamic tool calls', () => {
         reasoningEffort: null,
         agentsStates: {},
       }),
-    ).toMatchObject([{ type: 'tool', id: 'c1', status: 'completed', output: 'Review the diff' }]);
+    ).toMatchObject([
+      {
+        type: 'tool',
+        id: 'c1',
+        action: 'start-agent',
+        status: 'completed',
+        output: 'Review the diff',
+      },
+    ]);
     expect(live({ type: 'futureItem', id: 'f1' })).toMatchObject([
       { type: 'tool', id: 'f1', kind: 'other' },
     ]);
@@ -403,6 +411,35 @@ describe('MCP and dynamic tool calls', () => {
         item: { type: 'contextCompaction', id: 'k1' } as ThreadItem,
       }),
     ).toEqual([]);
+  });
+
+  it('identifies subagent actions as calls start and when their history is replayed', () => {
+    const translator = new Translator(cwd);
+    const wait = {
+      type: 'collabAgentToolCall',
+      id: 'wait',
+      tool: 'wait',
+      status: 'inProgress',
+      prompt: null,
+    } as ThreadItem;
+    expect(translator.live('item/started', { ...turn, item: wait })).toMatchObject([
+      { action: 'wait', status: 'running' },
+    ]);
+    const started = {
+      type: 'subAgentActivity',
+      id: 'start',
+      kind: 'started',
+      agentThreadId: 'child',
+      agentPath: '/review',
+      model: 'test-model',
+      reasoningEffort: null,
+    } as const;
+    expect(translator.history(started)).toMatchObject([
+      { action: 'agent-started', title: 'subagent started (test-model)' },
+    ]);
+    expect(translator.history({ ...started, kind: 'completed', model: null })).toMatchObject([
+      { action: 'agent-completed', title: 'subagent completed' },
+    ]);
   });
 });
 

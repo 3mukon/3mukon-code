@@ -2,6 +2,7 @@ import type {
   MessageImage,
   SessionEvent,
   Task,
+  ToolAction,
   ToolKind,
   ToolStatus,
 } from '../../../sessions/shared/events';
@@ -9,6 +10,7 @@ import { imageTypeOf } from '../../../sessions/shared/images';
 import { displayPath, fileChange } from './patch';
 import type { JsonValue } from './protocol/serde_json/JsonValue';
 import type { AgentMessageDeltaNotification } from './protocol/v2/AgentMessageDeltaNotification';
+import type { CollabAgentTool } from './protocol/v2/CollabAgentTool';
 import type { CommandAction } from './protocol/v2/CommandAction';
 import type { CommandExecutionOutputDeltaNotification } from './protocol/v2/CommandExecutionOutputDeltaNotification';
 import type { ErrorNotification } from './protocol/v2/ErrorNotification';
@@ -30,6 +32,18 @@ import type { TurnPlanUpdatedNotification } from './protocol/v2/TurnPlanUpdatedN
 
 // Tool output is kept to this many characters, so that long command output stays cheap to hold.
 const OUTPUT_LIMIT = 20_000;
+
+const collabActions: Record<CollabAgentTool, ToolAction> = {
+  spawnAgent: 'start-agent',
+  sendInput: 'message-agent',
+  resumeAgent: 'resume-agent',
+  wait: 'wait',
+  closeAgent: 'close-agent',
+  sendMessage: 'message-agent',
+  followupTask: 'follow-up',
+  interruptAgent: 'interrupt-agent',
+  listAgents: 'list-agents',
+};
 
 // Translates what codex app-server reports, live or from a thread's history, into session events. It
 // remembers file changes, which approvals refer to, and how much output each command has streamed.
@@ -237,6 +251,7 @@ export class Translator {
             type: 'tool',
             id: item.id,
             kind: 'other',
+            action: 'wait',
             title: `clock.sleep ${seconds(item.durationMs)}`,
             status: completed ? 'completed' : 'running',
           },
@@ -249,6 +264,7 @@ export class Translator {
             type: 'tool',
             id: item.id,
             kind: 'other',
+            action: collabActions[item.tool],
             title: toolWords(item.tool),
             status: collabStatus(item.status, completed),
             ...(item.prompt === null || item.prompt === '' ? {} : { output: item.prompt }),
@@ -260,6 +276,7 @@ export class Translator {
             type: 'tool',
             id: item.id,
             kind: 'other',
+            action: `agent-${item.kind}`,
             title: `${toolWords(`subagent ${item.kind}`)}${item.model === null ? '' : ` (${item.model})`}`,
             status: 'completed',
           },

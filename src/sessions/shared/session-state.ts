@@ -13,6 +13,7 @@ import type {
   SessionEvent,
   SessionContext,
   Task,
+  ToolAction,
   ToolKind,
   ToolStatus,
 } from './events';
@@ -25,6 +26,7 @@ export interface ToolItem {
   type: 'tool';
   id: string;
   kind: ToolKind;
+  action?: ToolAction;
   title: string;
   status: ToolStatus;
   command?: string;
@@ -193,6 +195,7 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
     case 'tool': {
       const index = find(state, 'tool', event.id);
       const base = toolAt(state, index, event.id);
+      const action = event.action ?? base.action;
       const command = event.command ?? base.command;
       const paths = event.paths ?? base.paths;
       const images = event.images ?? base.images;
@@ -206,6 +209,7 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
         status: event.status ?? base.status,
         output: event.output ?? base.output,
         changes: base.changes,
+        ...(action === undefined ? {} : { action }),
         ...(command === undefined ? {} : { command }),
         ...(paths === undefined ? {} : { paths }),
         ...withImages(images),

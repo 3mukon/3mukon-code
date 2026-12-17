@@ -52,6 +52,22 @@ export type ToolKind =
 
 export type ToolStatus = 'pending' | 'running' | 'completed' | 'failed';
 
+// A provider's native actions that share the tool kind "other". An agent's own milestones
+// are distinct from the calls its parent makes, such as starting it or waiting for it.
+export type ToolAction =
+  | 'start-agent'
+  | 'message-agent'
+  | 'resume-agent'
+  | 'wait'
+  | 'close-agent'
+  | 'follow-up'
+  | 'interrupt-agent'
+  | 'list-agents'
+  | 'agent-started'
+  | 'agent-interacted'
+  | 'agent-interrupted'
+  | 'agent-completed';
+
 export type MessageRole = 'user' | 'agent' | 'thinking';
 
 // An image in a message, or in what a tool call returned: its media type, such as image/png, and its
@@ -182,6 +198,7 @@ export type SessionEvent =
       type: 'tool';
       id: string;
       kind?: ToolKind;
+      action?: ToolAction;
       title?: string;
       status?: ToolStatus;
       command?: string;
