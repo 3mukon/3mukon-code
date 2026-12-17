@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { SDKMessage, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
 import { Translator } from './translate';
@@ -201,6 +202,43 @@ describe('Translator.live', () => {
       ]),
     );
     expect(events).toMatchObject([{ type: 'tool', id: 't1', toolSearch: true }]);
+  });
+
+  it('pairs compacting, success and the later boundary despite their different message IDs', () => {
+    const translator = new Translator(cwd);
+    const first = randomUUID();
+    const next = randomUUID();
+    const status = {
+      type: 'system',
+      subtype: 'status',
+      uuid: first,
+      session_id: 's',
+      status: 'compacting',
+    } as const;
+    expect(translator.live(status)).toEqual([{ type: 'compaction', id: first, status: 'running' }]);
+    expect(translator.live({ ...status, uuid: randomUUID() })).toEqual([]);
+    expect(
+      translator.live({ ...status, uuid: randomUUID(), status: null, compact_result: 'success' }),
+    ).toEqual([{ type: 'compaction', id: first }]);
+    expect(
+      translator.live({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: randomUUID(),
+        session_id: 's',
+        compact_metadata: { trigger: 'manual', pre_tokens: 5000 },
+      }),
+    ).toEqual([{ type: 'compaction', id: first, trigger: 'manual' }]);
+    expect(translator.live({ ...status, uuid: next })).toMatchObject([{ id: next }]);
+    expect(
+      translator.live({
+        ...status,
+        status: null,
+        compact_result: 'failed',
+        compact_error: 'details',
+      } as const),
+    ).toEqual([{ type: 'compaction', id: next, status: 'failed' }]);
+    expect(translator.live({ ...status, status: 'requesting' } as const)).toEqual([]);
   });
 
   it('shows a compaction of the conversation, and whether Claude Code made it on its own', () => {

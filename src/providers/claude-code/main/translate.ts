@@ -135,6 +135,9 @@ export class Translator {
   // An error Claude Code reported in place of an answer, such as a missing sign-in. It waits for the
   // turn's result, which usually repeats it, so that it is reported once.
   private assistantError: string | undefined;
+  // The status and the boundary have separate message UUIDs. Keep the start's id until
+  // the boundary supplies the trigger, even if a success status arrives first.
+  private compaction: { id: string; succeeded: boolean } | undefined;
   // The model's message being streamed, and the messages whose text has already arrived streamed, so
   // that the complete message does not add that text again.
   private streamingMessage: string | undefined;
@@ -146,10 +149,28 @@ export class Translator {
     switch (message.type) {
       case 'system': {
         if (message.subtype === 'api_retry') return [retrying(message)];
+        if (message.subtype === 'status') {
+          if (message.status === 'compacting') {
+            if (this.compaction && !this.compaction.succeeded) return [];
+            this.compaction = { id: message.uuid, succeeded: false };
+            return [{ type: 'compaction', id: message.uuid, status: 'running' }];
+          }
+          if (!this.compaction) return [];
+          const { id } = this.compaction;
+          if (message.compact_result === 'failed') {
+            this.compaction = undefined;
+            return [{ type: 'compaction', id, status: 'failed' }];
+          }
+          if (message.compact_result === 'success') {
+            this.compaction.succeeded = true;
+            return [{ type: 'compaction', id }];
+          }
+          return [];
+        }
         if (message.subtype === 'compact_boundary') {
-          return [
-            { type: 'compaction', id: message.uuid, trigger: message.compact_metadata.trigger },
-          ];
+          const id = this.compaction?.id ?? message.uuid;
+          this.compaction = undefined;
+          return [{ type: 'compaction', id, trigger: message.compact_metadata.trigger }];
         }
         // Each turn starts with an init message, which names the mode. It names the model too, but as
         // Claude Code resolved it, such as claude-opus-5-5 for opus, and the session's model stays the
@@ -175,6 +196,7 @@ export class Translator {
           ? this.toolResults(message.message.content, message.tool_use_result)
           : [];
       case 'result': {
+        this.compaction = undefined;
         const reported = this.assistantError;
         this.assistantError = undefined;
         this.streamingMessage = undefined;

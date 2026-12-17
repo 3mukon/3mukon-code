@@ -410,7 +410,10 @@ describe('MCP and native tool calls', () => {
         ...turn,
         item: { type: 'contextCompaction', id: 'k1' } as ThreadItem,
       }),
-    ).toEqual([]);
+    ).toEqual([{ type: 'compaction', id: 'k1', status: 'running' }]);
+    expect(new Translator(cwd).history({ type: 'contextCompaction', id: 'k1' })).toEqual([
+      { type: 'compaction', id: 'k1' },
+    ]);
   });
 
   it('identifies subagent actions as calls start and when their history is replayed', () => {

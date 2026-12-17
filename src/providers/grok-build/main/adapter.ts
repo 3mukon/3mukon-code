@@ -375,7 +375,11 @@ async function connectGrok(
     // The app reads and writes no files and runs no terminals for Grok, which uses its own tools.
     const initialize = await connection.agent.request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        session: { compaction: {} },
+      },
       clientInfo: { name: '3mukon-code', title: '3mukon-code', version: clientVersion },
     });
     return { process, connection, initialize, sandbox };
@@ -818,6 +822,8 @@ class GrokSession implements ProviderSession {
   // itself, such as for an interjection that came after its turn, which Grok's notice ends.
   private runningPrompt: string | null = null;
   private grokTurn: string | null = null;
+  // Grok's automatic compaction notices have no ACP compaction id.
+  private autoCompaction: string | undefined;
   // The process switch under way, which a message waits for; it never rejects.
   private switching: Promise<void> | null = null;
 
@@ -1385,6 +1391,12 @@ class GrokSession implements ProviderSession {
       },
       notice: (notice) => {
         if (!current() || notice.sessionId !== this.sessionId) return;
+        if (
+          !this.replaying &&
+          this.turnRunning &&
+          this.handleCompaction(notice.update.sessionUpdate)
+        )
+          return;
         const retry = retryOf(notice);
         if (retry !== undefined) {
           if (!this.replaying) this.onEvent(retry);
@@ -1404,6 +1416,41 @@ class GrokSession implements ProviderSession {
         this.contextReading();
       },
     };
+  }
+
+  private handleCompaction(kind: string): boolean {
+    if (kind === 'auto_compact_started') {
+      if (this.autoCompaction !== undefined) return true;
+      this.translator.endMessage();
+      this.autoCompaction = randomUUID();
+      this.onEvent({
+        type: 'compaction',
+        id: this.autoCompaction,
+        status: 'running',
+        trigger: 'auto',
+      });
+      return true;
+    }
+    if (
+      kind !== 'auto_compact_completed' &&
+      kind !== 'auto_compact_failed' &&
+      kind !== 'auto_compact_cancelled'
+    )
+      return false;
+    const id = this.autoCompaction;
+    if (id === undefined) return true;
+    this.autoCompaction = undefined;
+    this.translator.endMessage();
+    const event = { type: 'compaction', id, trigger: 'auto' } as const;
+    this.onEvent(
+      kind === 'auto_compact_completed'
+        ? event
+        : {
+            ...event,
+            status: kind === 'auto_compact_failed' ? 'failed' : 'cancelled',
+          },
+    );
+    return true;
   }
 
   // The model and effort chosen for the session, on its current process, whose session/new, load or
@@ -1709,6 +1756,7 @@ class GrokSession implements ProviderSession {
     if (!follows) this.releaseInterjections();
     this.turnRunning = false;
     this.grokTurn = null;
+    this.autoCompaction = undefined;
     this.withdrawAll();
     this.translator.endMessage();
     this.onEvent(event);

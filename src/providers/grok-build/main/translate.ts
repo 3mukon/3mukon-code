@@ -53,6 +53,7 @@ export function currentChoices(options: readonly SessionConfigOption[]): {
 // comes between its chunks. A tool call's file changes are reported once it completes, from the diffs
 // it showed.
 export class Translator {
+  private lastCompactionId: string | undefined;
   private message: { id: string; role: MessageRole } | null = null;
   private readonly calls = new Map<string, ToolCallInfo>();
 
@@ -95,6 +96,26 @@ export class Translator {
         return this.chunk('agent', update.content);
       case 'agent_thought_chunk':
         return this.chunk('thinking', update.content);
+      case 'compaction_summary_chunk':
+      case 'compaction_update': {
+        const id = update.compactionId;
+        // The first summary chunk can be the only start signal. Keep the summary itself
+        // out of the conversation and avoid emitting progress for every chunk.
+        if (update.sessionUpdate === 'compaction_summary_chunk' && id === this.lastCompactionId)
+          return [];
+        const status = update.sessionUpdate === 'compaction_update' ? update.status : 'in_progress';
+        if (
+          status !== 'in_progress' &&
+          status !== 'completed' &&
+          status !== 'failed' &&
+          status !== 'cancelled'
+        )
+          return [];
+        this.lastCompactionId = id;
+        this.endMessage();
+        if (status === 'completed') return [{ type: 'compaction', id }];
+        return [{ type: 'compaction', id, status: status === 'in_progress' ? 'running' : status }];
+      }
       case 'tool_call':
         return this.tool(update, true);
       case 'tool_call_update':

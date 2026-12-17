@@ -562,6 +562,55 @@ describe('an MCP tool’s call', () => {
 });
 
 describe('a compaction', () => {
+  const start = { type: 'compaction', id: 'c1', status: 'running' } as const;
+
+  it('settles in place and accepts a later trigger without reopening on late progress', () => {
+    const active = fold([{ type: 'turn-started' }, { type: 'retrying' }, start, start]);
+    expect(active.timeline).toEqual([start]);
+    expect(active.retrying).toBeUndefined();
+    const message = { type: 'message', id: 'u1', role: 'user', text: 'Also check this' } as const;
+    const state = fold(
+      [
+        message,
+        { type: 'compaction', id: 'c1' },
+        { type: 'compaction', id: 'c1', trigger: 'auto' },
+        start,
+      ],
+      active,
+    );
+    expect(state.timeline).toEqual([{ type: 'compaction', id: 'c1', trigger: 'auto' }, message]);
+    expect(state.turnRunning).toBe(true);
+    expect(active.timeline).toEqual([start]);
+  });
+
+  it('keeps separate outcomes and the trigger reported at the start', () => {
+    const state = fold([
+      { ...start, trigger: 'auto' },
+      { ...start, id: 'c2' },
+      { type: 'compaction', id: 'c2', status: 'failed' },
+      { type: 'compaction', id: 'c1', status: 'cancelled' },
+      { type: 'turn-ended', outcome: 'interrupted' },
+    ]);
+    expect(state.timeline).toEqual([
+      { type: 'compaction', id: 'c1', status: 'cancelled', trigger: 'auto' },
+      { type: 'compaction', id: 'c2', status: 'failed' },
+    ]);
+  });
+
+  it('drops unmatched starts at turn end, closure and replay without claiming success', () => {
+    for (const end of [
+      { type: 'turn-ended', outcome: 'completed' },
+      { type: 'turn-ended', outcome: 'interrupted' },
+      { type: 'turn-ended', outcome: 'failed' },
+      { type: 'closed' },
+      { type: 'replay-finished' },
+    ] as const) {
+      expect(fold([start, end]).timeline.some((item) => item.type === 'compaction')).toBe(false);
+    }
+    const done = { type: 'compaction', id: 'earlier' } as const;
+    expect(fold([{ type: 'history', events: [done, start] }]).timeline).toEqual([done]);
+  });
+
   it('stands once in the timeline however often the provider reports it', () => {
     let state = initialSessionState();
     for (let pass = 0; pass < 2; pass += 1) {

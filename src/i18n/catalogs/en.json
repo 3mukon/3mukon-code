@@ -153,6 +153,9 @@
       "lines_other": "{{count}} lines"
     },
     "compaction": {
+      "running": "Compacting context",
+      "failed": "Context compaction failed",
+      "cancelled": "Context compaction cancelled",
       "manual": "Compacted the conversation",
       "auto": "Compacted the conversation automatically"
     },

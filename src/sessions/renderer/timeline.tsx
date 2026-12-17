@@ -109,6 +109,8 @@ export function Timeline({
 }: TimelineProps) {
   const { t } = useTranslation();
   const working = pending !== undefined || state?.turnRunning === true;
+  const items = state?.timeline.slice(from) ?? [];
+  const compacting = items.some((item) => item.type === 'compaction' && item.status === 'running');
   const oldestWaiting = state === null ? undefined : openRequests(state)[0]?.id;
   const first =
     firstFrom === undefined
@@ -117,7 +119,7 @@ export function Timeline({
   return (
     <ToolExtras.Provider value={renderToolExtra}>
       <ToolCalls.Provider value={renderToolCall}>
-        {foldRuns(state?.timeline.slice(from) ?? [], from).map((row) => {
+        {foldRuns(items, from).map((row) => {
           const item = ({ item: entry, index }: Placed) => (
             <Item
               key={keyOf(entry, index)}
@@ -155,7 +157,7 @@ export function Timeline({
             ))}
           </ul>
         )}
-        {working && (
+        {working && !compacting && (
           <p className="mt-3 text-faint after:animate-blink after:content-['…'] motion-reduce:after:animate-none">
             {t('sessions.page.working')}
           </p>
@@ -342,16 +344,25 @@ const Item = memo(function Item({ item, agent, from, oldestWaiting, renderReques
       return renderRequest?.(item, { oldestWaiting: item.request.id === oldestWaiting }) ?? null;
     case 'inbox':
       return <InboxNotices notices={item.notices} />;
-    // A compaction of the conversation, quiet as the app's notices are.
-    case 'compaction':
+    case 'compaction': {
+      const running = item.status === 'running';
+      const tone = running ? 'text-run' : item.status === 'failed' ? 'text-del' : 'text-faint';
+      const label = item.status ?? (item.trigger === 'auto' ? 'auto' : 'manual');
       return (
-        <p className="my-3 flex items-start gap-2 text-faint">
+        <p className={`my-3 flex items-start gap-2 ${tone}`} role={running ? 'status' : undefined}>
           <FoldVertical className="mt-1 size-3.5 shrink-0" />
-          <span>
-            {t(item.trigger === 'auto' ? 'sessions.compaction.auto' : 'sessions.compaction.manual')}
+          <span
+            className={
+              running
+                ? "text-ink after:animate-blink after:content-['…'] motion-reduce:after:animate-none"
+                : undefined
+            }
+          >
+            {t(`sessions.compaction.${label}`)}
           </span>
         </p>
       );
+    }
     // An error in the provider's or the host's words, after what the app was doing in its own, as
     // resuming the session to tell it of its new messages (ADR-0047).
     case 'error':

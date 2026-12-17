@@ -590,6 +590,57 @@ describe('folded tool calls', () => {
 });
 
 describe('a compaction', () => {
+  it('replaces Working with the active compaction and settles the same line', async () => {
+    const state = applyEvent(
+      { ...initialSessionState(), turnRunning: true },
+      {
+        type: 'compaction',
+        id: 'c1',
+        status: 'running',
+      },
+    );
+    const { rerender } = render(<Timeline state={state} agent="Codex" />);
+    const line = screen.getByRole('status');
+    expect(line.textContent).toBe('Compacting context');
+    expect(screen.queryByText('Working')).toBeNull();
+    expect(line.querySelector('svg')?.classList.contains('lucide-fold-vertical')).toBe(true);
+    try {
+      await act(async () => {
+        switchLanguage(['zh-Hans']);
+        await Promise.resolve();
+      });
+      expect(line.textContent).toBe('正在压缩上下文');
+      const done = applyEvent(state, { type: 'compaction', id: 'c1' });
+      rerender(<Timeline state={done} agent="Codex" />);
+      expect(line.textContent).toBe('压缩了对话');
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.getByText('工作中')).toBeDefined();
+    } finally {
+      await act(async () => {
+        switchLanguage(['en-US']);
+        await Promise.resolve();
+      });
+    }
+  });
+
+  it('distinguishes failed and cancelled compactions from completions', () => {
+    render(
+      <Timeline
+        state={{
+          ...initialSessionState(),
+          timeline: [
+            { type: 'compaction', id: 'a', status: 'failed', trigger: 'auto' },
+            { type: 'compaction', id: 'b', status: 'cancelled' },
+          ],
+        }}
+        agent="Grok Build"
+      />,
+    );
+    expect(screen.getByText('Context compaction failed')).toBeDefined();
+    expect(screen.getByText('Context compaction cancelled')).toBeDefined();
+    expect(screen.queryByText(/Compacted the conversation/)).toBeNull();
+  });
+
   it('shows as a quiet line, saying whether the provider made it on its own', () => {
     render(
       <Timeline

@@ -334,6 +334,7 @@ async function connectAgy(
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
         elicitation: { form: {} },
+        session: { compaction: {} },
       },
       clientInfo: { name: '3mukon-code', title: '3mukon-code', version: clientVersion },
     });

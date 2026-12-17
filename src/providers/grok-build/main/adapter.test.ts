@@ -1337,6 +1337,76 @@ describe('turns', () => {
     ]);
   });
 
+  it('requests ACP compaction updates and reports only this session’s progress and outcome', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    expect(fake().paramsOf('initialize')[0]).toMatchObject({
+      clientCapabilities: { session: { compaction: {} } },
+    });
+    await session.send('Continue');
+    await fake().prompted();
+    const update = { sessionUpdate: 'compaction_update', compactionId: 'c1' } as const;
+    await fake().update({ ...update, status: 'in_progress' }, 'other');
+    await fake().update({ ...update, status: 'unknown' });
+    const chunk = {
+      sessionUpdate: 'compaction_summary_chunk',
+      compactionId: 'c1',
+      content: { type: 'text', text: 'private summary' },
+    } as const;
+    await fake().update(chunk);
+    await fake().update(chunk);
+    await fake().update({ ...update, status: 'completed', summary: [chunk.content] });
+    await fake().update({ ...update, compactionId: 'c2', status: 'in_progress' });
+    await fake().update({
+      ...update,
+      compactionId: 'c2',
+      status: 'failed',
+      error: 'private details',
+    });
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+    expect(events.filter((event) => event.type === 'compaction')).toEqual([
+      { type: 'compaction', id: 'c1', status: 'running' },
+      { type: 'compaction', id: 'c1' },
+      { type: 'compaction', id: 'c2', status: 'running' },
+      { type: 'compaction', id: 'c2', status: 'failed' },
+    ]);
+    expect(JSON.stringify(events)).not.toContain('private');
+  });
+
+  it('matches Grok’s automatic compaction notices within the running session', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    const notice = (sessionUpdate: string, sessionId = 'grok-1') =>
+      fake().notify('_x.ai/session_notification', { sessionId, update: { sessionUpdate } });
+    await session.send('Continue');
+    await fake().prompted();
+    await notice('auto_compact_started', 'other');
+    for (const outcome of ['completed', 'failed', 'cancelled']) {
+      await notice('auto_compact_started');
+      await notice('auto_compact_started');
+      await notice('auto_compact_' + outcome);
+    }
+    await until((seen) => seen.filter((event) => event.type === 'compaction').length >= 6);
+    const rows = events.filter((event) => event.type === 'compaction');
+    expect(rows.map((row) => row.status)).toEqual([
+      'running',
+      undefined,
+      'running',
+      'failed',
+      'running',
+      'cancelled',
+    ]);
+    expect(rows.every((row) => row.trigger === 'auto')).toBe(true);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(3);
+    for (let index = 0; index < rows.length; index += 2) {
+      expect(rows[index]?.id).toBe(rows[index + 1]?.id);
+    }
+    fake().endPrompt('end_turn');
+  });
+
   it('ends a turn as Grok’s stop reason says', async () => {
     const { session, events, until } = await open((onEvent) =>
       provider.start({ cwd: '/work' }, onEvent),

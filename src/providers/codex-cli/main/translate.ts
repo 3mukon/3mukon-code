@@ -294,9 +294,10 @@ export class Translator {
             output: functionOutput(item.output),
           },
         ];
-      // A compaction of the conversation, once it is done.
       case 'contextCompaction':
-        return completed ? [{ type: 'compaction', id: item.id }] : [];
+        return completed
+          ? [{ type: 'compaction', id: item.id }]
+          : [{ type: 'compaction', id: item.id, status: 'running' }];
       // Not calls: the user's messages come from the session, and the hooks' prompts and review mode
       // are Codex's own bookkeeping.
       case 'userMessage':

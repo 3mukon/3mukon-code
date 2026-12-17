@@ -262,9 +262,14 @@ export type SessionEvent =
       beforeMessage?: string;
       after?: Record<string, string[]>;
     }
-  // The provider compacted the conversation, summarizing what came before to free its context window:
-  // on its own as the window filled (auto), at a command (manual), or where it does not say.
-  | { type: 'compaction'; id: string; trigger?: 'auto' | 'manual' }
+  // A provider compacts the conversation to free its context window. Updates share an id.
+  // A completed compaction, including one from history, needs no status.
+  | {
+      type: 'compaction';
+      id: string;
+      status?: 'running' | 'failed' | 'cancelled';
+      trigger?: 'auto' | 'manual';
+    }
   // An error, in the provider's or the host's words; `during` names what the app was doing, which the
   // window says in its own words, as resuming a session to tell it of its new messages (ADR-0047).
   | { type: 'error'; message: string; during?: 'inbox-resume' }

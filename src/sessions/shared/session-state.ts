@@ -62,7 +62,7 @@ export type TimelineItem =
   // Messages from other sessions the agent was told of, by their summaries (ADR-0036).
   | { type: 'inbox'; notices: InboxActivityNotice[] }
   // A compaction of the conversation by the provider.
-  | { type: 'compaction'; id: string; trigger?: 'auto' | 'manual' }
+  | Extract<SessionEvent, { type: 'compaction' }>
   // Without a message, the UI says in its own words that the turn failed; with `during`, what the app
   // was doing, before the message.
   | { type: 'error'; message?: string; during?: 'inbox-resume' };
@@ -146,7 +146,20 @@ export function sessionStatus(state: SessionState): SessionStatus {
 // Folds one event into the state. The state passed in is never changed.
 export function applyEvent(state: SessionState, event: SessionEvent): SessionState {
   const next = fold(state, event);
-  return endsRetrying(event) ? withoutRetrying(next) : next;
+  const settled = endsRetrying(event) ? withoutRetrying(next) : next;
+  // A turn can end before the provider reports how compaction ended. A replay can also
+  // contain a start alone. Neither tells us that the conversation was compacted.
+  if (
+    event.type === 'turn-ended' ||
+    event.type === 'closed' ||
+    event.type === 'history' ||
+    event.type === 'replay-finished'
+  ) {
+    const pending = (item: TimelineItem) => item.type === 'compaction' && item.status === 'running';
+    if (settled.timeline.some(pending))
+      return { ...settled, timeline: settled.timeline.filter((item) => !pending(item)) };
+  }
+  return settled;
 }
 
 function fold(state: SessionState, event: SessionEvent): SessionState {
@@ -346,15 +359,16 @@ function fold(state: SessionState, event: SessionEvent): SessionState {
       return { ...state, closed: false, historyFailed: false };
     case 'inbox':
       return updateInbox(state, event);
-    // Once for each compaction, however often the provider reports it.
-    case 'compaction':
-      return find(state, 'compaction', event.id) >= 0
-        ? state
-        : append(state, {
-            type: 'compaction',
-            id: event.id,
-            ...(event.trigger === undefined ? {} : { trigger: event.trigger }),
-          });
+    case 'compaction': {
+      const index = find(state, 'compaction', event.id);
+      const previous = state.timeline[index];
+      if (previous?.type !== 'compaction') return append(state, event);
+      // A boundary may supply the trigger after success. Late progress cannot reopen a row.
+      if (previous.status !== 'running' && event.status !== previous.status) return state;
+      const trigger = event.trigger ?? previous.trigger;
+      if (event.status === previous.status && trigger === previous.trigger) return state;
+      return put(state, index, trigger === undefined ? event : { ...event, trigger });
+    }
     case 'error':
       return append(state, {
         ...errorItem(event.message),
@@ -443,6 +457,7 @@ function endsRetrying(event: SessionEvent): boolean {
       return event.role !== 'user';
     case 'tool':
     case 'tool-output':
+    case 'compaction':
     case 'tasks':
     case 'file-change':
     case 'approval-requested':
