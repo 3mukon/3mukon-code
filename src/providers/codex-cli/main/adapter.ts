@@ -1220,10 +1220,23 @@ class CodexSession implements ProviderSession {
   }
 
   private notification(method: string, params: unknown): void {
+    // Rate limits belong to the account and pending requests to the connection.
+    if (method === 'account/rateLimits/updated') {
+      const windows = updatedWindows(params);
+      if (this.settings.gateway === null && windows.length > 0) {
+        this.link.hear({ type: 'usage', windows });
+      }
+      return;
+    }
+    if (method === 'serverRequest/resolved') {
+      this.withdraw(String((params as ServerRequestResolvedNotification).requestId));
+      return;
+    }
+    // The app-server can also report a subagent's work. Only the session's own thread can
+    // contribute activity (including its calls to subagents) or end the session's turn.
+    if ((params as { threadId?: string } | undefined)?.threadId !== this.threadId) return;
     if (method === 'model/rerouted' || method === 'thread/tokenUsage/updated') {
-      const { threadId, turnId } = params as
-        ModelReroutedNotification | ThreadTokenUsageUpdatedNotification;
-      if (threadId !== this.threadId) return;
+      const { turnId } = params as ModelReroutedNotification | ThreadTokenUsageUpdatedNotification;
       // The first updates can race the turn/start reply. Wait for its id before accepting
       // them, and discard them if the request failed or the connection has since changed.
       if (this.starting) {
@@ -1245,28 +1258,13 @@ class CodexSession implements ProviderSession {
       )
         return;
     }
-    // The account's rate limits as they change during turns, on Codex's own sign-in; a gateway's
-    // limits are not the account's.
-    if (method === 'account/rateLimits/updated') {
-      const windows = updatedWindows(params);
-      if (this.settings.gateway === null && windows.length > 0) {
-        this.link.hear({ type: 'usage', windows });
-      }
-      return;
-    }
     if (method === 'error' && this.settings.gateway === null && isSignInError(params)) {
       this.link.hear({ type: 'signed-out' });
     }
-    if (method === 'serverRequest/resolved') {
-      this.withdraw(String((params as ServerRequestResolvedNotification).requestId));
-      return;
-    }
     // An async question comes as an agent message that carries it, and shows as the question.
     if (method === 'item/completed') {
-      const completed = params as ItemCompletedNotification;
-      const item = completed.item;
+      const { item } = params as ItemCompletedNotification;
       if (
-        completed.threadId === this.threadId &&
         item.type === 'mcpToolCall' &&
         item.server === this.toolset.name &&
         this.access?.tools?.includes(item.tool)
@@ -1274,7 +1272,7 @@ class CodexSession implements ProviderSession {
         const receipt = toolsetReceipt(item.result?.structuredContent, item.result?.content);
         if (receipt) this.access.result?.(item.tool, item.id, receipt);
       }
-      const question = asyncQuestion((params as ItemCompletedNotification).item, {
+      const question = asyncQuestion(item, {
         cwd: this.settings.cwd,
         now: Date.now(),
       });

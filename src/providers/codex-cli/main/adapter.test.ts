@@ -1221,6 +1221,71 @@ describe('a Codex session', () => {
     });
   });
 
+  it('shows the parent’s subagent activity and keeps the subagent’s own work out of the session', async () => {
+    const { session, events } = await startSession();
+    await session.send('Review');
+    const parent = { threadId: session.id, turnId: 'turn-1' };
+    const child = { threadId: 'child', turnId: 'child-turn' };
+    const before = events.length;
+    current().emit('item/completed', {
+      ...parent,
+      item: {
+        type: 'subAgentActivity',
+        id: 'start',
+        kind: 'started',
+        model: null,
+        agentThreadId: child.threadId,
+      },
+    });
+    current().emit('item/reasoning/summaryTextDelta', {
+      ...child,
+      itemId: 'thought',
+      summaryIndex: 0,
+      delta: 'Checking',
+    });
+    current().emit('item/started', {
+      ...child,
+      item: { type: 'commandExecution', id: 'cmd', command: 'pwd', commandActions: [] },
+    });
+    current().emit('item/commandExecution/outputDelta', {
+      ...child,
+      itemId: 'cmd',
+      delta: '/work',
+    });
+    current().emit('item/agentMessage/delta', { ...child, itemId: 'reply', delta: 'Found' });
+    current().emit('item/completed', {
+      ...child,
+      item: { type: 'agentMessage', id: 'reply', text: 'Found it', questions: null },
+    });
+    current().emit('item/completed', {
+      ...asyncQuestions('ask', [{ title: 'Continue?', options: null }]),
+      ...child,
+    });
+    current().emit('item/agentMessage/delta', { ...parent, itemId: 'main', delta: 'Reviewing' });
+    expect(events.slice(before)).toMatchObject([
+      { type: 'tool', title: 'subagent started' },
+      { type: 'message-delta', role: 'agent', text: 'Reviewing' },
+    ]);
+    await session.close();
+  });
+
+  it('keeps steering the parent turn after a subagent finishes', async () => {
+    const { session, events } = await startSession();
+    await session.send('Start');
+    current().emit('turn/completed', { ...completed('child-turn'), threadId: 'child' });
+    await session.send('Also check the tests');
+    expect(current().params('turn/steer')).toMatchObject({
+      threadId: session.id,
+      expectedTurnId: 'turn-1',
+    });
+    expect(turnsStarted()).toBe(1);
+    current().emit('turn/completed', completed('turn-1'));
+    expect(events.filter((event) => event.type === 'turn-ended')).toEqual([
+      { type: 'turn-ended', outcome: 'completed' },
+    ]);
+    await session.close();
+  });
+
   it('asks the user for approvals in auto and allows them by itself in yolo', async () => {
     const { session, events } = await startSession();
     const first = current().ask('item/commandExecution/requestApproval', approvalParams, 5);
