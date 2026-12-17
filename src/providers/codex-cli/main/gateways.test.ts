@@ -71,6 +71,42 @@ describe('Codex gateways', () => {
     await expect(readGateway(dir, 'gone')).rejects.toThrow('does not exist');
   });
 
+  it('preserves a mix of server tables and quoted overrides without exposing their values', async () => {
+    writeFileSync(
+      join(dir, 'mixed.toml'),
+      [
+        'model = "fixture-model"',
+        '[mcp_servers."my.calendar"]',
+        'command = "fixture-calendar"',
+        '["mcp_servers.library"]',
+        'command = "fixture-library"',
+      ].join('\n'),
+    );
+    const gateway = await readGateway(dir, 'mixed', 'app');
+    expect(gateway.config).toEqual({
+      model: 'fixture-model',
+      mcp_servers: {
+        'my.calendar': { command: 'fixture-calendar' },
+        library: { command: 'fixture-library' },
+      },
+    });
+    expect(redact('fixture-calendar and fixture-library', gateway)).toBe('[hidden] and [hidden]');
+  });
+
+  it.each([
+    'mcp_servers = "fixture-value"',
+    '["mcp_servers.docs"]\ncommand = "fixture-value"\n[mcp_servers.docs]\ncommand = "second"',
+    '"mcp_servers.docs.enabled" = false\n[mcp_servers.docs]\ncommand = "fixture-value"',
+  ])(
+    'rejects malformed or overlapping MCP overrides without quoting their contents (%#)',
+    async (source) => {
+      writeFileSync(join(dir, 'ambiguous.toml'), source);
+      const reading = readGateway(dir, 'ambiguous', 'app');
+      await expect(reading).rejects.toThrow(/table for mcp_servers|overlapping MCP/);
+      await expect(reading).rejects.not.toThrow('fixture-value');
+    },
+  );
+
   it('refuses a value Codex cannot take and a key that would change the object', async () => {
     writeFileSync(join(dir, 'odd.toml'), 'limit = inf\n');
     await expect(readGateway(dir, 'odd')).rejects.toThrow('cannot take at limit');

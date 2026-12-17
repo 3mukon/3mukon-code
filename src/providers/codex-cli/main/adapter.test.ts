@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -861,6 +861,90 @@ describe('the Codex provider', () => {
     );
     expect(fakes).toHaveLength(0);
     expect(toolset.opened[0]?.closed).toBe(true);
+  });
+
+  it('passes gateway MCP servers individually on start, resume and gateway switches', async () => {
+    const path = join(gatewaysDir, 'tools.toml');
+    const source = [
+      'model = "gpt-test"',
+      '[mcp_servers.calendar]',
+      'command = "fixture-command"',
+      'args = ["--local"]',
+      '[mcp_servers.calendar.env]',
+      'ZONE = "fixture-zone"',
+      '[mcp_servers.docs-site]',
+      'url = "https://fixture.example.com/mcp"',
+      'enabled = false',
+      '["mcp_servers.legacy"]',
+      'command = "fixture-legacy"',
+    ].join('\n');
+    writeFileSync(path, source);
+    const expected = {
+      model: 'gpt-test',
+      'mcp_servers.calendar': {
+        command: 'fixture-command',
+        args: ['--local'],
+        env: { ZONE: 'fixture-zone' },
+      },
+      'mcp_servers.docs-site': { url: 'https://fixture.example.com/mcp', enabled: false },
+      'mcp_servers.legacy': { command: 'fixture-legacy' },
+    };
+    const { session, events } = await startSession({ gateway: 'tools' });
+    expect(current().params('thread/start')?.config).toEqual(expected);
+    expect(current().launch?.args).toContain('mcp_servers.3mukon-code.required=true');
+    expect(JSON.stringify([current().launch, events])).not.toContain('fixture-');
+    await session.close();
+    const resumed = await provider().resume(
+      { sessionId: session.id, cwd: '/work', gateway: 'tools' },
+      () => undefined,
+    );
+    expect(current().params('thread/resume')?.config).toEqual(expected);
+    await resumed.setGateway(null);
+    expect(current().params('thread/resume')).not.toHaveProperty('config');
+    await resumed.setGateway('tools');
+    expect(current().params('thread/resume')?.config).toEqual(expected);
+    expect(readFileSync(path, 'utf8')).toBe(source);
+    await resumed.close();
+  });
+
+  it('keeps the app server with an empty table and with literal dots in a gateway server name', async () => {
+    const path = join(gatewaysDir, 'tools.toml');
+    writeFileSync(path, '[mcp_servers]\n');
+    const empty = await startSession({ gateway: 'tools' });
+    expect(current().params('thread/start')?.config).toEqual({});
+    await empty.session.close();
+
+    writeFileSync(path, '[mcp_servers."my.calendar"]\ncommand = "fixture-command"\n');
+    const { session } = await startSession({ gateway: 'tools' });
+    const config = current().params('thread/start')?.config;
+    expect(config).toEqual({
+      mcp_servers: {
+        'my.calendar': { command: 'fixture-command' },
+        '3mukon-code': {
+          url: 'http://127.0.0.1:4000/mcp',
+          bearer_token_env_var: 'TOOLSET_3MUKON_CODE_TOKEN',
+          default_tools_approval_mode: 'approve',
+          required: true,
+          tool_timeout_sec: 86400,
+        },
+      },
+    });
+    expect(JSON.stringify(config)).not.toContain('credential-');
+    await session.close();
+  });
+
+  it.each([
+    '[mcp_servers.3mukon-code]\nurl = "fixture-value"',
+    '["mcp_servers.3mukon-code"]\ncommand = "fixture-value"',
+    '"mcp_servers.3mukon-code.url" = "fixture-value"',
+  ])('refuses a gateway override of the bound toolset before switching (%#)', async (source) => {
+    writeFileSync(join(gatewaysDir, 'conflict.toml'), source);
+    const { session } = await startSession();
+    const first = current();
+    await expect(session.setGateway('conflict')).rejects.toThrow(/reserved.*3mukon-code/);
+    expect(first.closed).toBe(false);
+    expect(current()).toBe(first);
+    await session.close();
   });
 
   it('starts each session’s app-server with the toolset, its credential in the environment only, and Codex’s bundled computer use off', async () => {

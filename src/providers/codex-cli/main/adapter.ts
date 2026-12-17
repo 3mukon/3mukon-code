@@ -161,23 +161,34 @@ const TITLE_INSTRUCTIONS =
 // session's credential, its tools allowed without asking, and how long a call may take, as the toolset
 // says, so that Codex's own limit for a tool call never ends one while the user answers its approval.
 // Codex starts no thread while it cannot reach the toolset.
-function toolsetLaunch(toolset: Toolset, access: ToolsetAccess): Launch {
-  const server = `mcp_servers.${toolset.name}`;
+function toolsetLaunch(toolset: Toolset, access: ToolsetAccess, gateway: GatewaySettings | null) {
+  const binding = {
+    url: access.url,
+    bearer_token_env_var: TOOLSET_VARIABLE,
+    default_tools_approval_mode: 'approve',
+    required: true,
+    tool_timeout_sec: Math.ceil(toolset.callTimeoutMs / 1000),
+  };
   const settings = [
     // Codex's bundled computer-use plugin, which a Codex home may have installed, would put computer
     // tools of its own beside the toolset's, outside the broker's grants and sandbox levels. Codex
     // takes each segment of a dotted override as a literal key, so the plugin's id needs no quotes.
     'plugins.unified-computer-use@openai-bundled.enabled=false',
-    `${server}.url=${JSON.stringify(access.url)}`,
-    `${server}.bearer_token_env_var=${JSON.stringify(TOOLSET_VARIABLE)}`,
-    `${server}.default_tools_approval_mode="approve"`,
-    `${server}.required=true`,
-    `${server}.tool_timeout_sec=${String(Math.ceil(toolset.callTimeoutMs / 1000))}`,
+    ...Object.entries(binding).map(
+      ([key, value]) => `mcp_servers.${toolset.name}.${key}=${JSON.stringify(value)}`,
+    ),
   ];
-  return {
+  const launch: Launch = {
     args: settings.flatMap((setting) => ['-c', setting]),
     env: { [TOOLSET_VARIABLE]: access.credential },
   };
+  // A gateway with a literal dot in a server name still needs a whole table (sessionOverrides).
+  const servers = gateway?.config.mcp_servers;
+  const config =
+    typeof servers === 'object' && servers !== null && !Array.isArray(servers)
+      ? { ...gateway?.config, mcp_servers: { ...servers, [toolset.name]: binding } }
+      : gateway?.config;
+  return { launch, config };
 }
 
 export interface CodexProviderOptions {
@@ -970,7 +981,7 @@ class CodexSession implements ProviderSession {
   async setGateway(gateway: string | null): Promise<void> {
     if (this.closed) throw new Error('The session is closed.');
     // Reading the file now makes a missing or broken gateway fail here rather than later.
-    if (gateway !== null) await readGateway(this.settings.gatewaysDir, gateway);
+    if (gateway !== null) await readGateway(this.settings.gatewaysDir, gateway, this.toolset.name);
     if (this.turnRunning) {
       this.pendingGateway = gateway;
       return;
@@ -989,11 +1000,11 @@ class CodexSession implements ProviderSession {
   // errors are told without the file's text.
   private async attach(resumeId: string | null): Promise<Attached> {
     const { cwd, mode, model, sandbox, gatewaysDir, gateway: name } = this.settings;
-    const gateway = name === null ? null : await readGateway(gatewaysDir, name);
+    const gateway = name === null ? null : await readGateway(gatewaysDir, name, this.toolset.name);
     this.access?.close();
     this.access = this.toolset.open();
     const provider = name === null || gateway === null ? [] : gatewayLaunchArgs(name, gateway);
-    const transport = toolsetLaunch(this.toolset, this.access);
+    const { launch: transport, config } = toolsetLaunch(this.toolset, this.access, gateway);
     const launch = { ...transport, args: [...transport.args, ...provider] };
     const generation = ++this.generations;
     const rpc = await this.runtime
@@ -1016,7 +1027,7 @@ class CodexSession implements ProviderSession {
       ...approvals(mode),
       sandbox: sandboxModes[sandbox],
       ...(model === null ? {} : { model }),
-      ...(gateway === null ? {} : { config: gateway.config }),
+      ...(config === undefined ? {} : { config }),
       ...(gateway?.modelProvider === undefined ? {} : { modelProvider: gateway.modelProvider }),
     };
     try {

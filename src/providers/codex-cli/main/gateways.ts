@@ -65,8 +65,13 @@ export function gatewayPath(dir: string, name: string): string {
   return join(dir, `${name}.toml`);
 }
 
-// Reads and parses a gateway's file. Errors name the gateway and a place in the file, never its text.
-export async function readGateway(dir: string, name: string): Promise<GatewaySettings> {
+// Only a session supplies a bound toolset. Model and title probes keep the original file settings.
+// Errors name the gateway and a place in the file, never its text.
+export async function readGateway(
+  dir: string,
+  name: string,
+  toolset?: string,
+): Promise<GatewaySettings> {
   const path = gatewayPath(dir, name);
   if (!(await isFile(path))) throw new Error(`The gateway "${name}" does not exist.`);
   let parsed: unknown;
@@ -83,11 +88,60 @@ export async function readGateway(dir: string, name: string): Promise<GatewaySet
   const config = jsonObject(parsed, name, '');
   const { model_provider: modelProvider, model, model_reasoning_effort: effort } = config;
   return {
-    config,
+    config: toolset === undefined ? config : sessionOverrides(config, name, toolset),
     ...(typeof modelProvider === 'string' && modelProvider !== '' ? { modelProvider } : {}),
     ...(typeof model === 'string' && model !== '' ? { model } : {}),
     ...(typeof effort === 'string' && effort !== '' ? { effort } : {}),
   };
+}
+
+// Codex applies each top-level key as a path. A whole mcp_servers table would replace the
+// app-server's toolset. Override one server at a time, leaving each server's settings intact.
+function sessionOverrides(
+  config: Record<string, JsonValue>,
+  name: string,
+  toolset: string,
+): Record<string, JsonValue> {
+  const { mcp_servers: servers = {}, ...other } = config;
+  const prefix = 'mcp_servers.';
+  const reserved = prefix + toolset;
+  if (typeof servers !== 'object' || servers === null || Array.isArray(servers)) {
+    throw new Error(`The gateway "${name}" needs a table for mcp_servers.`);
+  }
+  if (
+    Object.hasOwn(servers, toolset) ||
+    Object.keys(other).some((key) => key === reserved || key.startsWith(reserved + '.'))
+  ) {
+    throw new Error(
+      `The gateway "${name}" overrides the reserved MCP server "${toolset}". Rename that server.`,
+    );
+  }
+  const entries = Object.entries(servers);
+  if (entries.length === 0) return other;
+
+  // A literal dot in a server name cannot be escaped in an override path. Keep the table
+  // in that case and let the session add its own binding when it opens the transport.
+  const keepTable = entries.some(([id]) => id.includes('.'));
+  const overrides = new Map(Object.entries(other));
+  for (const [key, value] of overrides) {
+    if (!key.startsWith(prefix)) continue;
+    const id = key.slice(prefix.length);
+    // Codex applies overlapping overrides in unspecified order.
+    const [server = ''] = id.split('.');
+    if (Object.hasOwn(servers, server) || (keepTable && id.includes('.'))) {
+      throw new Error(`The gateway "${name}" has overlapping MCP server settings.`);
+    }
+    if (keepTable) {
+      entries.push([id, value]);
+      overrides.delete(key);
+    }
+  }
+  if (keepTable) {
+    overrides.set('mcp_servers', Object.fromEntries(entries));
+  } else {
+    for (const [id, value] of entries) overrides.set(prefix + id, value);
+  }
+  return Object.fromEntries(overrides);
 }
 
 // Codex's built-in model providers, checked against the pinned release's built_in_model_providers.
