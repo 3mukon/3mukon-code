@@ -156,8 +156,8 @@
       "running": "Compacting context",
       "failed": "Context compaction failed",
       "cancelled": "Context compaction cancelled",
-      "manual": "Compacted the conversation",
-      "auto": "Compacted the conversation automatically"
+      "manual": "Context compacted",
+      "auto": "Context compacted automatically"
     },
     "run": {
       "kind": "Tool calls",

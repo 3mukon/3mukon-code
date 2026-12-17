@@ -612,9 +612,12 @@ describe('a compaction', () => {
       expect(line.textContent).toBe('正在压缩上下文');
       const done = applyEvent(state, { type: 'compaction', id: 'c1' });
       rerender(<Timeline state={done} agent="Codex" />);
-      expect(line.textContent).toBe('压缩了对话');
+      expect(line.textContent).toBe('已压缩上下文');
       expect(screen.queryByRole('status')).toBeNull();
       expect(screen.getByText('工作中')).toBeDefined();
+      const auto = applyEvent(done, { type: 'compaction', id: 'c1', trigger: 'auto' });
+      rerender(<Timeline state={auto} agent="Codex" />);
+      expect(line.textContent).toBe('已自动压缩上下文');
     } finally {
       await act(async () => {
         switchLanguage(['en-US']);
@@ -638,7 +641,7 @@ describe('a compaction', () => {
     );
     expect(screen.getByText('Context compaction failed')).toBeDefined();
     expect(screen.getByText('Context compaction cancelled')).toBeDefined();
-    expect(screen.queryByText(/Compacted the conversation/)).toBeNull();
+    expect(screen.queryByText(/Context compacted/)).toBeNull();
   });
 
   it('shows as a quiet line, saying whether the provider made it on its own', () => {
@@ -654,8 +657,8 @@ describe('a compaction', () => {
         agent="Codex"
       />,
     );
-    expect(screen.getByText('Compacted the conversation automatically')).toBeDefined();
-    expect(screen.getByText('Compacted the conversation')).toBeDefined();
+    expect(screen.getByText('Context compacted automatically')).toBeDefined();
+    expect(screen.getByText('Context compacted')).toBeDefined();
   });
 
   // A failed resume to tell a closed session of its new messages (ADR-0047) shows in the window's
