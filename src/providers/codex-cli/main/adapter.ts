@@ -1191,6 +1191,7 @@ class CodexSession implements ProviderSession {
     if (this.closed) return;
     const previousGateway = this.settings.gateway;
     this.generation = 0;
+    this.translator.clearEdits();
     await this.rpc.close();
     this.settings.gateway = gateway;
     let attached: Attached;
@@ -1245,7 +1246,10 @@ class CodexSession implements ProviderSession {
     }
     // The app-server can also report a subagent's work. Only the session's own thread can
     // contribute activity (including its calls to subagents) or end the session's turn.
-    if ((params as { threadId?: string } | undefined)?.threadId !== this.threadId) return;
+    if ((params as { threadId?: string } | undefined)?.threadId !== this.threadId) {
+      this.translator.trackEdit(method, params);
+      return;
+    }
     if (method === 'model/rerouted' || method === 'thread/tokenUsage/updated') {
       const { turnId } = params as ModelReroutedNotification | ThreadTokenUsageUpdatedNotification;
       // The first updates can race the turn/start reply. Wait for its id before accepting
@@ -1306,7 +1310,7 @@ class CodexSession implements ProviderSession {
         );
       case 'item/fileChange/requestApproval': {
         const changeParams = params as FileChangeRequestApprovalParams;
-        const change = this.translator.fileChangeOf(changeParams.itemId);
+        const change = this.translator.fileChangeOf(changeParams);
         return this.ask(fileChangeApproval(requestId, changeParams, change, context));
       }
       case 'item/permissions/requestApproval':

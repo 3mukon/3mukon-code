@@ -45,10 +45,18 @@ const collabActions: Record<CollabAgentTool, ToolAction> = {
   listAgents: 'list-agents',
 };
 
+// The thread and turn an item belongs to, as the key of the file changes it holds.
+function turnKey({ threadId, turnId }: { threadId: string; turnId: string }): string {
+  return JSON.stringify([threadId, turnId]);
+}
+
 // Translates what codex app-server reports, live or from a thread's history, into session events. It
 // remembers file changes, which approvals refer to, and how much output each command has streamed.
 export class Translator {
-  private readonly fileChanges = new Map<string, FileUpdateChange[]>();
+  // The file changes of the items still open, by thread and turn and then by item. Approval
+  // requests can come from any thread, and the same item id in two threads must never show
+  // the other thread's diff. History cannot have outstanding requests.
+  private readonly edits = new Map<string, Map<string, FileUpdateChange[]>>();
   private readonly streamedOutput = new Map<string, number>();
   // The summary part of each reasoning item last streamed, so that a new part starts a paragraph.
   private readonly summaryParts = new Map<string, number>();
@@ -57,8 +65,43 @@ export class Translator {
 
   constructor(private readonly cwd: string) {}
 
+  // Forgets every file change, as the session moves to another app-server.
+  clearEdits(): void {
+    this.edits.clear();
+  }
+
+  // Follows the file changes of any thread on the connection, a subagent's included, so that an
+  // approval shows its own item's paths and diff. An item's completion or its turn's end forgets it.
+  trackEdit(method: string, params: unknown): void {
+    if (method === 'turn/completed') {
+      const { threadId, turn } = params as TurnCompletedNotification;
+      this.edits.delete(turnKey({ threadId, turnId: turn.id }));
+      return;
+    }
+    if (method === 'item/fileChange/patchUpdated') {
+      const patch = params as FileChangePatchUpdatedNotification;
+      this.rememberEdit(turnKey(patch), patch.itemId, patch.changes);
+    } else if (method === 'item/started' || method === 'item/completed') {
+      const update = params as ItemStartedNotification | ItemCompletedNotification;
+      if (update.item.type !== 'fileChange') return;
+      const key = turnKey(update);
+      if (method === 'item/completed') this.edits.get(key)?.delete(update.item.id);
+      else this.rememberEdit(key, update.item.id, update.item.changes);
+    }
+  }
+
+  private rememberEdit(key: string, id: string, changes: FileUpdateChange[]): void {
+    let edits = this.edits.get(key);
+    if (!edits) {
+      edits = new Map();
+      this.edits.set(key, edits);
+    }
+    edits.set(id, changes);
+  }
+
   // One notification of the live session.
   live(method: string, params: unknown): SessionEvent[] {
+    this.trackEdit(method, params);
     switch (method) {
       case 'item/started':
         return this.item((params as ItemStartedNotification).item, false);
@@ -82,7 +125,6 @@ export class Translator {
         return this.output(params as CommandExecutionOutputDeltaNotification);
       case 'item/fileChange/patchUpdated': {
         const { itemId, changes } = params as FileChangePatchUpdatedNotification;
-        this.fileChanges.set(itemId, changes);
         const paths = changes.map((change) => displayPath(change.path, this.cwd));
         return [{ type: 'tool', id: itemId, title: paths.join(', '), paths }];
       }
@@ -167,9 +209,15 @@ export class Translator {
     ];
   }
 
-  // The paths and the diff of a file change item, for an approval that refers to it.
-  fileChangeOf(itemId: string): { paths: string[]; diff: string } | undefined {
-    const changes = this.fileChanges.get(itemId);
+  // The paths and the diff of a file change item still open in the request's thread and turn, for
+  // an approval that refers to it; undefined where Codex has not reported that item.
+  fileChangeOf(request: {
+    threadId: string;
+    turnId: string;
+    itemId: string;
+  }): { paths: string[]; diff: string } | undefined {
+    const { itemId } = request;
+    const changes = this.edits.get(turnKey(request))?.get(itemId);
     if (changes === undefined) return undefined;
     const files = changes.map((change, index) =>
       fileChange(`${itemId}:${String(index)}`, change, this.cwd),
@@ -352,7 +400,6 @@ export class Translator {
     item: Extract<ThreadItem, { type: 'fileChange' }>,
     completed: boolean,
   ): SessionEvent[] {
-    this.fileChanges.set(item.id, item.changes);
     const paths = item.changes.map((change) => displayPath(change.path, this.cwd));
     const status = completed ? itemStatus(item.status) : 'running';
     return [

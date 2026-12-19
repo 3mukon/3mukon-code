@@ -172,7 +172,7 @@ describe('Translator.live', () => {
         paths: ['notes.txt'],
       },
     ]);
-    expect(translator.fileChangeOf('f1')).toEqual({
+    expect(translator.fileChangeOf({ ...turn, itemId: 'f1' })).toEqual({
       paths: ['notes.txt'],
       diff: '--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,1 @@\n+hi\n',
     });
@@ -198,7 +198,7 @@ describe('Translator.live', () => {
         toolId: 'f1',
       },
     ]);
-    expect(translator.fileChangeOf('nope')).toBeUndefined();
+    expect(translator.fileChangeOf({ ...turn, itemId: 'f1' })).toBeUndefined();
   });
 
   it('turns the plan into the task list', () => {

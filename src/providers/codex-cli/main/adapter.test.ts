@@ -1353,6 +1353,42 @@ describe('a Codex session', () => {
     await session.close();
   });
 
+  it('retains edit details for child approvals without mixing activity or reusing parent diffs', async () => {
+    const { session, events } = await startSession();
+    const changes = (name: string) => [
+      { path: '/work/' + name, kind: { type: 'add' }, diff: name + '\n' },
+    ];
+    const item = { type: 'fileChange', id: 'same', status: 'inProgress' };
+    const parent = { threadId: session.id, turnId: 't', itemId: item.id };
+    const child = { ...parent, threadId: 'child' };
+    current().emit('item/started', {
+      ...parent,
+      item: { ...item, changes: changes('parent.txt') },
+    });
+    const before = events.length;
+    current().emit('item/started', { ...child, item: { ...item, changes: changes('draft.txt') } });
+    current().emit('item/fileChange/patchUpdated', { ...child, changes: changes('final.txt') });
+    expect(events).toHaveLength(before);
+    for (const [params, name] of [
+      [child, 'final.txt'],
+      [parent, 'parent.txt'],
+    ] as const) {
+      const answer = current().ask('item/fileChange/requestApproval', params, name);
+      const approval = events.at(-1);
+      if (approval?.type !== 'approval-requested') throw new Error('Expected an edit request.');
+      expect(approval.request.paths).toEqual([name]);
+      expect(approval.request.diff).toContain('+' + name);
+      await session.answerApproval(name, { decision: 'deny' });
+      await answer;
+    }
+    current().emit('turn/completed', { ...completed('t'), threadId: child.threadId });
+    const late = current().ask('item/fileChange/requestApproval', child, 'late');
+    expect(events.at(-1)).toMatchObject({ type: 'approval-requested' });
+    expect(events.at(-1)).not.toHaveProperty('request.paths');
+    await session.close();
+    await late;
+  });
+
   it('keeps steering the parent turn after a subagent finishes', async () => {
     const { session, events } = await startSession();
     await session.send('Start');
