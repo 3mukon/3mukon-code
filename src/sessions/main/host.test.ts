@@ -929,6 +929,29 @@ describe('SessionHost coordination', () => {
     ).rejects.toThrow('wider than your sandbox level, read-only');
   });
 
+  it('wakes an idle parent once with the Antigravity child’s full quota reason', async () => {
+    const { host, claude, agy, coordinator } = withAntigravity();
+    const parent = await host.start('claude-code', { cwd: folder('web') }, { text: 'Lead' });
+    const child = await coordinator.start(parent, {
+      prompt: 'Check the UI',
+      provider: 'antigravity',
+    });
+    claude.listeners[0]?.({ type: 'turn-ended', outcome: 'completed' });
+    await tick();
+    const reason =
+      '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h54m7s.';
+    agy.listeners[0]?.({ type: 'turn-ended', outcome: 'failed', error: reason });
+    await tick();
+    const inbox = coordinator.inbox(parent);
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]).toMatchObject({ from: child.id, report: 'failed' });
+    expect(coordinator.read(parent, inbox[0]?.id ?? '').body).toBe(reason);
+    expect(claude.sessions[0]?.deliverContext).toHaveBeenCalledTimes(1);
+    expect(
+      claude.sessions[0]?.deliverContext.mock.calls[0]?.[0].inboxNotices?.[0]?.summary,
+    ).toContain('3h54m7s');
+  });
+
   it('counts an Antigravity session as workspace-write in auto and full access in yolo, and takes no level switch for it (ADR-0043)', async () => {
     const { host, agy, coordinator } = withAntigravity();
     const parent = await host.start(

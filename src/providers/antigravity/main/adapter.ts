@@ -472,6 +472,26 @@ function errorMessage(error: unknown): string {
 
 type TurnEnded = Extract<SessionEvent, { type: 'turn-ended' }>;
 
+// Antigravity can finish an ordinary ACP prompt with this warning as the entire
+// final agent message. A mention of quota or a reported account balance is not a failure.
+const QUOTA_PREFIX =
+  '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ';
+const QUOTA_DURATION = /^(?:\d+(?:\.\d+)?[dhms])+\.$/;
+const WARNING_LIMIT = 256;
+
+function warningText(text: string): string {
+  return text.trimStart().replace(/^⚠[\uFE0E\uFE0F]?[ \t]*/u, '⚠ ');
+}
+
+function possibleQuotaWarning(text: string): boolean {
+  if (text.length > WARNING_LIMIT) return false;
+  const prefix = warningText(text);
+  return (
+    QUOTA_PREFIX.startsWith(prefix) ||
+    (prefix.startsWith(QUOTA_PREFIX) && /^[\d.dhms]*\s*$/.test(prefix.slice(QUOTA_PREFIX.length)))
+  );
+}
+
 function turnEndedBy(stopReason: StopReason): TurnEnded {
   switch (stopReason) {
     case 'end_turn':
@@ -646,6 +666,8 @@ class AntigravitySession implements ProviderSession {
   // steers it: Antigravity answers the one before at once and goes on under the new one, so the turn
   // ends with the answer to its last prompt.
   private prompts = 0;
+  private lastReplyId: string | undefined;
+  private warning: Extract<SessionEvent, { type: 'message-delta' }> | undefined;
   private closing = false;
   private closed = false;
   // A mode asked for during a turn that the current process does not serve, which needs a new process
@@ -713,6 +735,7 @@ class AntigravitySession implements ProviderSession {
   ): Promise<void> {
     if (this.switching !== null) await this.switching;
     if (this.closed) throw new Error('The session is closed.');
+    this.flushWarning();
     this.translator.endMessage();
     if (!this.turnRunning) {
       this.turnRunning = true;
@@ -901,6 +924,7 @@ class AntigravitySession implements ProviderSession {
       return;
     }
     this.deliveries.add(delivery);
+    this.flushWarning();
     this.prompt([{ text: '', images: [], context, delivery }], true);
   }
 
@@ -1063,13 +1087,47 @@ class AntigravitySession implements ProviderSession {
           this.translator.endMessage();
           this.accept(messages, notices);
         }
-        for (const event of this.translator.update(update)) this.onEvent(event);
+        for (const event of this.translator.update(update)) this.forward(event);
       },
       permission: (params, signal) =>
         current() ? this.askApproval(params, signal) : Promise.resolve(cancelledPermission),
       question: (params, signal) =>
         current() ? this.askQuestion(params, signal) : Promise.resolve(cancelledForm),
     };
+  }
+
+  // Hold only a bounded prefix of a possible warning. Stream ordinary replies at
+  // once, and never mistake a later chunk of a quotation for a standalone warning.
+  private forward(event: SessionEvent): void {
+    if (
+      this.replaying ||
+      !this.turnRunning ||
+      event.type === 'title' ||
+      event.type === 'settings'
+    ) {
+      this.onEvent(event);
+      return;
+    }
+    if (event.type === 'message-delta' && event.role === 'agent') {
+      const first = this.lastReplyId !== event.id;
+      if (first) this.flushWarning();
+      this.lastReplyId = event.id;
+      if ((first || this.warning) && this.prompts === 1 && !event.images) {
+        const text = (this.warning?.text ?? '') + event.text;
+        if (possibleQuotaWarning(text)) {
+          this.warning = { ...event, text };
+          return;
+        }
+      }
+    }
+    this.flushWarning();
+    this.onEvent(event);
+  }
+
+  private flushWarning(): void {
+    const warning = this.warning;
+    this.warning = undefined;
+    if (warning) this.onEvent(warning);
   }
 
   // The model and thinking level chosen for the session, and Antigravity's mode behind the app's, on its
@@ -1226,6 +1284,8 @@ class AntigravitySession implements ProviderSession {
     return new Promise((resolve) => {
       this.pending.set(request.id, { kind: 'approval', options, resolve });
       this.whenAborted(signal, request.id);
+      // Text held as a possible warning came first, and is not the turn's last output.
+      this.flushWarning();
       this.onEvent({ type: 'approval-requested', request });
     });
   }
@@ -1255,6 +1315,7 @@ class AntigravitySession implements ProviderSession {
     return new Promise((resolve) => {
       this.pending.set(request.id, { kind: 'question', fields, resolve });
       this.whenAborted(signal, request.id);
+      this.flushWarning();
       this.onEvent({ type: 'question-asked', request });
     });
   }
@@ -1292,6 +1353,21 @@ class AntigravitySession implements ProviderSession {
   // takes over in its own process.
   private endTurn(event: TurnEnded): void {
     if (this.closed || this.closing || !this.turnRunning) return;
+    // Checked in full here, so that nothing but the known warning can become the error.
+    const warning = this.warning?.text.trim() ?? '';
+    const normalized = warningText(warning);
+    if (
+      event.outcome === 'completed' &&
+      normalized.startsWith(QUOTA_PREFIX) &&
+      QUOTA_DURATION.test(normalized.slice(QUOTA_PREFIX.length))
+    ) {
+      // The failed turn supplies both the activity error and the parent's report (ADR-0042).
+      event = { type: 'turn-ended', outcome: 'failed', error: warning };
+      this.warning = undefined;
+    } else {
+      this.flushWarning();
+    }
+    this.lastReplyId = undefined;
     this.turnRunning = false;
     this.prompts = 0;
     this.withdrawAll();
@@ -1308,6 +1384,7 @@ class AntigravitySession implements ProviderSession {
   // The session has ended: what is still open is cancelled, and closed is reported once.
   private finish(error: string | undefined): void {
     if (this.closed) return;
+    this.flushWarning();
     this.withdrawAll();
     this.closed = true;
     this.opening = null;

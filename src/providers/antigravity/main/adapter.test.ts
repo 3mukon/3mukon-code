@@ -359,6 +359,13 @@ function fake(index = 0): FakeAgy {
   return found;
 }
 
+const quotaWarning =
+  '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h54m7s.';
+const replyChunk = (text: string): SessionUpdate => ({
+  sessionUpdate: 'agent_message_chunk',
+  content: { type: 'text', text },
+});
+
 type Until = (predicate: (events: SessionEvent[]) => boolean) => Promise<void>;
 
 async function open(
@@ -598,6 +605,149 @@ describe('a session', () => {
     expect(events.filter((event) => event.type === 'turn-ended')).toEqual([
       { type: 'turn-ended', outcome: 'completed' },
     ]);
+  });
+
+  it('turns the terminal quota warning into one failure, retaining prior progress and the reset time', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    await session.send('Run the checks');
+    await fake().prompted();
+    await fake().update(replyChunk('Checking'));
+    await fake().update({
+      sessionUpdate: 'tool_call',
+      toolCallId: '1',
+      title: 'Check',
+      status: 'completed',
+    });
+    await fake().update(replyChunk('\n⚠'));
+    await fake().update(replyChunk(quotaWarning.slice(1, 30)));
+    await fake().update(replyChunk(quotaWarning.slice(30) + '\n'));
+    await fake().update({ sessionUpdate: 'session_info_update', title: 'Checks' });
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+    expect(events.filter((event) => event.type === 'turn-ended')).toEqual([
+      { type: 'turn-ended', outcome: 'failed', error: quotaWarning },
+    ]);
+    expect(
+      events.filter((event) => event.type === 'message-delta').map((event) => event.text),
+    ).toEqual(['Checking']);
+    await session.send('Try again');
+    await fake().prompted(2);
+    await fake().update(replyChunk('Done'));
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.filter((event) => event.type === 'turn-ended').length === 2);
+    expect(events.at(-1)).toEqual({ type: 'turn-ended', outcome: 'completed' });
+  });
+
+  it('leaves quotations, other sessions, thinking and tool output alone', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    await session.send(quotaWarning);
+    await fake().prompted();
+    await fake().update(replyChunk(quotaWarning), 'another');
+    await fake().update({
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text: quotaWarning },
+    });
+    await fake().update(replyChunk('For example, '));
+    await fake().update(replyChunk(quotaWarning));
+    await fake().update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tool',
+      title: 'Print',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: quotaWarning } }],
+    });
+    await fake().update(replyChunk(quotaWarning));
+    await fake().update(replyChunk(' This is the example.'));
+    await until((seen) =>
+      seen.some((event) => event.type === 'message-delta' && event.text.includes('example.')),
+    );
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+    expect(events.at(-1)).toEqual({ type: 'turn-ended', outcome: 'completed' });
+    expect(
+      events
+        .filter((event) => event.type === 'message-delta' && event.role === 'agent')
+        .map((event) => (event.type === 'message-delta' ? event.text : ''))
+        .join(''),
+    ).toBe('For example, ' + quotaWarning + quotaWarning + ' This is the example.');
+  });
+
+  it('keeps a nonterminal warning as text and gives cancellation precedence', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    await session.send('Continue');
+    await fake().prompted();
+    await fake().update(replyChunk(quotaWarning));
+    await fake().update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 't',
+      title: 'More work',
+      status: 'completed',
+    });
+    await until((seen) => seen.some((event) => event.type === 'tool'));
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+    expect(events.at(-1)).toEqual({ type: 'turn-ended', outcome: 'completed' });
+    expect(
+      events.some((event) => event.type === 'message-delta' && event.text === quotaWarning),
+    ).toBe(true);
+    await session.send('Next');
+    await fake().prompted(2);
+    await fake().update(replyChunk(quotaWarning));
+    fake().endPrompt('cancelled');
+    await until((seen) => seen.filter((event) => event.type === 'turn-ended').length === 2);
+    expect(events.at(-1)).toEqual({ type: 'turn-ended', outcome: 'interrupted' });
+  });
+
+  it('shows held text before an approval that follows it, and keeps it as text', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    await session.send('Clean up');
+    await fake().prompted();
+    await fake().update(replyChunk(quotaWarning));
+    const answered = fake().request(permission({ CommandLine: 'rm -r build' }));
+    await until((seen) => seen.some((event) => event.type === 'approval-requested'));
+    const kinds = events.map((event) => event.type);
+    expect(kinds.indexOf('message-delta')).toBeGreaterThan(-1);
+    expect(kinds.indexOf('message-delta')).toBeLessThan(kinds.indexOf('approval-requested'));
+    const asked = events.find((event) => event.type === 'approval-requested');
+    if (asked?.type !== 'approval-requested') throw new Error('No approval was asked.');
+    await session.answerApproval(asked.request.id, { decision: 'allow-once' });
+    await answered;
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+    expect(events.at(-1)).toEqual({ type: 'turn-ended', outcome: 'completed' });
+  });
+
+  it('ignores a warning from a superseded prompt and recognises the final response after steering', async () => {
+    const { session, events, until } = await open((onEvent) =>
+      provider.start({ cwd: '/work' }, onEvent),
+    );
+    await session.send('Begin');
+    await fake().prompted();
+    await fake().update(replyChunk(quotaWarning));
+    await fake().update({ sessionUpdate: 'session_info_update', title: 'First prompt' });
+    await until((seen) =>
+      seen.some((event) => event.type === 'title' && event.title === 'First prompt'),
+    );
+    await session.send('Instead check the build');
+    await fake().prompted(2);
+    const last = quotaWarning.replace('⚠', '⚠️').replace('3h54m7s', '4m12s');
+    await fake().update(replyChunk(last));
+    fake().endPrompt('end_turn');
+    await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+    expect(events.filter((event) => event.type === 'turn-ended')).toEqual([
+      { type: 'turn-ended', outcome: 'failed', error: last },
+    ]);
+    expect(
+      events.some((event) => event.type === 'message-delta' && event.text === quotaWarning),
+    ).toBe(true);
   });
 
   it('steers the running turn with a message sent during it, and ends the turn once, with its last prompt’s answer', async () => {
@@ -908,6 +1058,12 @@ describe('a failed switch', () => {
 });
 
 describe('history and models', () => {
+  it('replays an earlier quota warning as history without reporting a new failure', async () => {
+    replay = [replyChunk(quotaWarning)];
+    const events = await provider.history('agy-1', '/work');
+    expect(events).toMatchObject([{ type: 'message-delta', role: 'agent', text: quotaWarning }]);
+  });
+
   it('loads a past session’s events, its title last, and lists the folder’s sessions alone', async () => {
     replay = [
       { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Hello' } },
