@@ -11,11 +11,12 @@ import {
   truncateSync,
   writeFileSync,
 } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_EDITABLE_BYTES } from '../shared/files';
-import { readContents, writeText } from './text-files';
+import { readBytes, readContents, writeText } from './text-files';
 
 let root: string;
 beforeEach(() => {
@@ -26,6 +27,18 @@ afterEach(() => {
 });
 
 describe('readContents', () => {
+  it('reads appended bytes up to the limit and detects further growth', async () => {
+    const path = join(root, 'growing.log');
+    writeFileSync(path, 'first\nsecond\n');
+    const handle = await open(path, 'r');
+    try {
+      expect((await readBytes(handle, 6, 13)).toString()).toBe('first\nsecond\n');
+      expect(await readBytes(handle, 0, 8)).toHaveLength(9);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('reads UTF-8 text with its line breaks as they are', async () => {
     writeFileSync(join(root, 'a.ts'), 'const a = 1;\r\nconst é = 2;\r\n');
     expect(await readContents(join(root, 'a.ts'))).toEqual({

@@ -6,7 +6,7 @@ import { pngOf } from './image-input';
 // The bridge handles copying and saving. The page can also open a file linked from a message.
 export interface TimelineActions {
   copyText(text: string): void;
-  imageMenu(image: MessageImage): void;
+  imageMenu: (image: MessageImage) => void;
   openFileLink?: (href: string) => void;
 }
 

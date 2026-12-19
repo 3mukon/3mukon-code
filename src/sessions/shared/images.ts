@@ -16,6 +16,8 @@ const extensions: Record<string, string> = {
   'image/gif': 'gif',
   'image/webp': 'webp',
   'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/avif': 'avif',
 };
 
 // An image as a data URL, which the window shows.

@@ -11,7 +11,10 @@ interface ImageProps {
   onError?: () => void;
 }
 
-// Keep the image's menu available in both views. A keyboard click has no pointer clicks.
+// Keep the image's menu available in both views. A keyboard click has no pointer clicks. A title,
+// such as what a double click does, sits on the picture, so that its tooltip shows beside the
+// picture rather than below a button that fills a panel, and reaches VoiceOver as the button's
+// description; without one, the label is the button's tooltip.
 export function ZoomableImage({
   src,
   label,
@@ -44,7 +47,8 @@ export function ZoomableImage({
       <button
         type="button"
         aria-label={label}
-        title={title ?? label}
+        title={title === undefined ? label : undefined}
+        aria-description={title}
         onClick={(event) => {
           if (event.detail === 0) setEnlarged(true);
         }}
@@ -54,12 +58,20 @@ export function ZoomableImage({
         onContextMenu={menu}
         className={className}
       >
-        <img src={src} alt="" draggable={false} className={imageClassName} onError={onError} />
+        <img
+          src={src}
+          alt=""
+          title={title}
+          draggable={false}
+          className={imageClassName}
+          onError={onError}
+        />
       </button>
       {enlarged && (
         <dialog
           ref={dialog}
           aria-label={label}
+          onContextMenu={menu}
           onCancel={(event) => {
             event.preventDefault();
             close();
@@ -74,7 +86,6 @@ export function ZoomableImage({
             alt={label}
             draggable={false}
             onDoubleClick={close}
-            onContextMenu={menu}
             className="block max-h-[92vh] max-w-[92vw] rounded-md object-contain"
           />
         </dialog>

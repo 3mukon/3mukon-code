@@ -63,11 +63,19 @@ export class FileService {
     confirm: (target: string) => Promise<boolean>,
   ): Promise<FileLinkResult> {
     if (!plain(path)) return { kind: 'notice', notice: 'unreadable' };
-    const target = await realpath(path).catch(() => path);
-    if (this.allows(path) && this.allows(target)) return 'open';
+    let target: string;
+    try {
+      target = await realpath(path);
+      if (this.allows(path) && this.allows(target)) return 'open';
+      if (!(await stat(target)).isFile()) return { kind: 'notice', notice: 'unreadable' };
+    } catch (error) {
+      if (this.allows(path)) return 'open';
+      const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
+      return { kind: 'notice', notice: missing ? 'missing' : 'unreadable' };
+    }
     if (!(await confirm(target))) return 'cancel';
     // A link changed while the question was up. Its new destination was never approved.
-    if ((await realpath(path).catch(() => path)) !== target) {
+    if ((await realpath(path).catch(() => null)) !== target) {
       return { kind: 'notice', notice: 'unreadable' };
     }
     return readPanelFile(target);

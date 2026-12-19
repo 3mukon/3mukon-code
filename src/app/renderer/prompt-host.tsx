@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Menu } from '../../ui/renderer/menu';
 import { QuestionDialog } from '../../ui/renderer/question';
 import type { Prompt } from '../../ui/shared/prompts';
@@ -14,6 +15,7 @@ interface Shown {
   prompt: Prompt;
   // Where a menu opens.
   at: Point;
+  dialog: HTMLDialogElement | null;
 }
 
 // How recently a menu must have been asked for at a place, by the pointer or the keyboard, for the
@@ -28,22 +30,32 @@ export function PromptHost({ bridge }: { bridge: PromptsBridge }) {
   const [queue, setQueue] = useState<Shown[]>([]);
 
   useEffect(() => {
-    let asked: { at: Point; time: number } | undefined;
+    let asked: { at: Point; time: number; dialog: HTMLDialogElement | null } | undefined;
+    const anchor = (target: EventTarget | null, at: Point) => ({
+      at,
+      time: Date.now(),
+      dialog: target instanceof Element ? target.closest<HTMLDialogElement>('dialog[open]') : null,
+    });
     const onContextMenu = (event: MouseEvent) => {
-      asked = { at: pointOf(event), time: Date.now() };
+      asked = anchor(event.target, pointOf(event));
     };
     const onKeyDown = (event: KeyboardEvent) => {
       const menuKey = event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
-      if (menuKey) asked = { at: focusedPoint(), time: Date.now() };
+      if (menuKey) asked = anchor(document.activeElement, focusedPoint());
     };
     window.addEventListener('contextmenu', onContextMenu, true);
     window.addEventListener('keydown', onKeyDown, true);
     const stop = bridge.onPrompt((id, prompt) => {
-      const at =
-        asked !== undefined && Date.now() - asked.time < ASKED_WITHIN_MS
-          ? asked.at
-          : focusedPoint();
-      setQueue((shown) => [...shown, { id, prompt, at }]);
+      const { at, dialog } =
+        prompt.kind === 'menu' && asked !== undefined && Date.now() - asked.time < ASKED_WITHIN_MS
+          ? asked
+          : anchor(document.activeElement, focusedPoint());
+      asked = undefined;
+      if (prompt.kind === 'menu' && dialog && (!dialog.open || !dialog.isConnected)) {
+        bridge.answer(id, null).catch(report);
+        return;
+      }
+      setQueue((shown) => [...shown, { id, prompt, at, dialog }]);
     });
     return () => {
       window.removeEventListener('contextmenu', onContextMenu, true);
@@ -56,15 +68,20 @@ export function PromptHost({ bridge }: { bridge: PromptsBridge }) {
   if (shown === undefined) return null;
   const answer = (given: string | null) => {
     setQueue((waiting) => waiting.filter((prompt) => prompt.id !== shown.id));
-    bridge.answer(shown.id, given).catch((error: unknown) => {
-      console.error('The answer could not reach the main process:', error);
-    });
+    bridge.answer(shown.id, given).catch(report);
   };
-  return shown.prompt.kind === 'menu' ? (
+  if (shown.prompt.kind === 'question') {
+    return <QuestionDialog key={shown.id} question={shown.prompt.question} onAnswer={answer} />;
+  }
+  // A modal makes everything outside it inert, including a popover in the page.
+  const menu = (
     <Menu key={shown.id} entries={shown.prompt.entries} at={shown.at} onClose={answer} />
-  ) : (
-    <QuestionDialog key={shown.id} question={shown.prompt.question} onAnswer={answer} />
   );
+  return shown.dialog ? createPortal(menu, shown.dialog) : menu;
+}
+
+function report(error: unknown) {
+  console.error('The answer could not reach the main process:', error);
 }
 
 // Where a menu asked for by the event opens: at the pointer, or, where the keyboard or VoiceOver asked

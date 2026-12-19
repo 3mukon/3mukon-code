@@ -14,6 +14,9 @@ interface RenderedViewProps {
   // The file's absolute path, which its Markdown's links and images go from.
   path: string;
   format: FileFormat;
+  // Set for a read-only preview, which has no raw view: whether the format was guessed from the
+  // text rather than given by the file's name.
+  preview?: { sniffed: boolean };
   // The file's text as the editor holds it now, unsaved edits included.
   text: string;
   // Opens another file in a panel, as a link in Markdown asks.
@@ -23,9 +26,17 @@ interface RenderedViewProps {
 // A file rendered in its format (ADR-0018): Markdown as the activity's messages render, at a
 // document's size, its local images read as data and its links to files opened in panels; JSON, XML,
 // YAML and TOML as a folding tree; CSV and TSV as a table; SVG as the picture it draws, which runs
-// none of its scripts. A text that does not parse says where it fails. It loads nothing from the
-// network and cannot be edited; its text can be selected and copied.
-export function RenderedView({ bridge, path, format, text, onOpenFile }: RenderedViewProps) {
+// none of its scripts. A text that does not parse says where it fails; a preview shows the text as
+// it is instead, after where it fails only for a format the file's name gives. It loads nothing
+// from the network and cannot be edited; its text can be selected and copied.
+export function RenderedView({
+  bridge,
+  path,
+  format,
+  text,
+  onOpenFile,
+  preview,
+}: RenderedViewProps) {
   const { t } = useTranslation();
   const folder = path.slice(0, path.lastIndexOf('/')) || '/';
   const parsed = useMemo(() => parse(format, text), [format, text]);
@@ -40,12 +51,36 @@ export function RenderedView({ bridge, path, format, text, onOpenFile }: Rendere
     [folder, onOpenFile],
   );
   const image = useMemo(
-    () => (src: string, alt: string) => (
-      <LocalImage bridge={bridge} folder={folder} src={src} alt={alt} onLink={onLink} />
+    () => (src: string, alt: string, linked: boolean) => (
+      <LocalImage
+        key={src}
+        linked={linked}
+        bridge={bridge}
+        folder={folder}
+        src={src}
+        alt={alt}
+        onLink={onLink}
+      />
     ),
     [bridge, folder, onLink],
   );
   if (parsed.kind === 'failed') {
+    if (preview) {
+      return (
+        <div className="h-full overflow-auto p-5 text-[12.5px] text-ink select-text">
+          {!preview.sniffed && (
+            <p className="mb-3 text-muted">
+              {t('files.preview.parseError', {
+                format: t(`files.formats.${format}`),
+                line: parsed.failure.line,
+                column: parsed.failure.column,
+              })}
+            </p>
+          )}
+          <pre className="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
+        </div>
+      );
+    }
     return (
       <div className="p-5 text-[12.5px] text-muted">
         {t('files.rendered.failed', {
@@ -116,15 +151,18 @@ export function parse(format: FileFormat, text: string): Rendering {
 }
 
 // An image of a Markdown file: one in a data URL as it is; one beside the file read through the
-// bridge as data, where the files module may read it; one on the web, or one that cannot be read, as
-// a link to it, never fetched.
+// bridge as data, where the files module may read it; one that cannot be read as a link to it, or as
+// its text inside a link, where it names no file or where no file can be opened. Nothing is fetched,
+// and web images never reach it: the renderer makes them links.
 function LocalImage({
+  linked,
   bridge,
   folder,
   src,
   alt,
   onLink,
 }: {
+  linked: boolean;
   bridge: Pick<FilesBridge, 'image'> | undefined;
   onLink: ((href: string) => void) | undefined;
   folder: string;
@@ -147,12 +185,13 @@ function LocalImage({
     };
   }, [bridge, local]);
   if (data !== null) return <img src={data} alt={alt} className="my-2 inline-block max-w-full" />;
+  if (linked || local === null || onLink === undefined) return alt || src;
   return (
     <a
       href={src}
       onClick={(event) => {
         event.preventDefault();
-        onLink?.(src);
+        onLink(src);
       }}
       className="text-accent underline underline-offset-2"
     >

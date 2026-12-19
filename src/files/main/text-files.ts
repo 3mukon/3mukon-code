@@ -1,4 +1,4 @@
-import { constants, open, realpath, writeFile } from 'node:fs/promises';
+import { constants, open, realpath, writeFile, type FileHandle } from 'node:fs/promises';
 import {
   MAX_EDITABLE_BYTES,
   MAX_IMAGE_BYTES,
@@ -7,7 +7,7 @@ import {
 } from '../shared/files';
 
 // Read the resolved destination through one handle. Never follow a replacement link or block
-// on a pipe. Read at most one byte beyond the measured size, even if the file grows.
+// on a pipe. Keep the byte limit even when the file grows between stat and read.
 export async function readContents(path: string, mediaType?: string): Promise<OpenedFile> {
   const limit = mediaType === undefined ? MAX_EDITABLE_BYTES : MAX_IMAGE_BYTES;
   const tooLarge = mediaType === undefined ? 'too-large' : 'image-too-large';
@@ -17,16 +17,8 @@ export async function readContents(path: string, mediaType?: string): Promise<Op
       const info = await file.stat();
       if (!info.isFile() || (await realpath(path)) !== path) return notice('unreadable');
       if (info.size > limit) return notice(tooLarge);
-      const buffer = Buffer.alloc(info.size + 1);
-      let size = 0;
-      while (size < buffer.length) {
-        const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
-        if (bytesRead === 0) break;
-        size += bytesRead;
-      }
-      if (size > limit) return notice(tooLarge);
-      if (size > info.size) return notice('unreadable');
-      const bytes = buffer.subarray(0, size);
+      const bytes = await readBytes(file, info.size, limit);
+      if (bytes.length > limit) return notice(tooLarge);
       if (mediaType !== undefined) {
         return { kind: 'image', image: { mediaType, data: bytes.toString('base64') } };
       }
@@ -37,6 +29,28 @@ export async function readContents(path: string, mediaType?: string): Promise<Op
   } catch (error) {
     return notice(codeOf(error) === 'ENOENT' ? 'missing' : 'unreadable');
   }
+}
+
+// Grow only when the measured size was stale. One extra byte distinguishes an exact
+// fit from an oversized file without reading the rest of a growing log.
+export async function readBytes(
+  file: FileHandle,
+  measured: number,
+  limit: number,
+): Promise<Buffer> {
+  let buffer = Buffer.alloc(Math.min(measured, limit) + 1);
+  let size = 0;
+  while (size <= limit) {
+    if (size === buffer.length) {
+      const next = Buffer.alloc(Math.min(limit + 1, Math.max(4096, size * 2)));
+      buffer.copy(next);
+      buffer = next;
+    }
+    const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+    if (bytesRead === 0) break;
+    size += bytesRead;
+  }
+  return buffer.subarray(0, size);
 }
 
 // Writes the text as UTF-8 over what the file holds, through the file itself, so that a link keeps

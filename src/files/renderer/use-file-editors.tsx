@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { FilesBridge } from '../shared/files';
+import type { FileImage, FilesBridge } from '../shared/files';
 import { FileEditor, nameOf, type EditorHandle, type FoundFormat } from './file-editor';
 import { ViewToggle, type FileView } from './rendered-view';
 
@@ -17,6 +17,8 @@ export interface FilePanel {
 export interface FileEditorsOptions {
   // Opens another file in a panel, as a link in a rendered Markdown file asks.
   onOpenFile?: (path: string) => void;
+  onImageMenu?: (image: FileImage) => void;
+  onUnavailable?: (panelId: string, retry: (() => void) | null) => void;
 }
 
 export interface FileEditors {
@@ -35,7 +37,7 @@ interface Shown {
 // that the main process asks before the window closes, the app quits or the page loads again.
 export function useFileEditors(
   bridge: FilesBridge,
-  { onOpenFile }: FileEditorsOptions = {},
+  { onOpenFile, onImageMenu, onUnavailable }: FileEditorsOptions = {},
 ): FileEditors {
   const shown = useRef(new Map<string, Shown>());
   // How each panel that shows a file in a format that renders shows it.
@@ -138,6 +140,10 @@ export function useFileEditors(
               found(panelId, format);
             }}
             onOpenFile={onOpenFile}
+            onImageMenu={onImageMenu}
+            onUnavailable={(retry) => {
+              onUnavailable?.(panelId, retry);
+            }}
           />
         ),
         ...(view === undefined

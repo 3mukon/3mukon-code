@@ -1375,6 +1375,35 @@ describe('turns', () => {
     expect(JSON.stringify(events)).not.toContain('private');
   });
 
+  it.each([true, false])(
+    'uses one id for overlapping automatic and ACP compaction (native first: %s)',
+    async (nativeFirst) => {
+      const { session, events, until } = await open((onEvent) =>
+        provider.start({ cwd: '/work' }, onEvent),
+      );
+      const notice = (sessionUpdate: string) =>
+        fake().notify('_x.ai/session_notification', {
+          sessionId: 'grok-1',
+          update: { sessionUpdate },
+        });
+      await session.send('Continue');
+      await fake().prompted();
+      const update = { sessionUpdate: 'compaction_update', compactionId: 'c1' } as const;
+      if (nativeFirst) await notice('auto_compact_started');
+      await fake().update({ ...update, status: 'in_progress' });
+      if (!nativeFirst) await notice('auto_compact_started');
+      await notice('auto_compact_completed');
+      await fake().update({ ...update, status: 'completed', summary: [] });
+      await fake().update({ ...update, compactionId: 'separate', status: 'in_progress' });
+      fake().endPrompt('end_turn');
+      await until((seen) => seen.some((event) => event.type === 'turn-ended'));
+      const rows = events.filter((event) => event.type === 'compaction');
+      expect(rows.at(-1)?.id).toBe('separate');
+      expect(new Set(rows.slice(0, -1).map((row) => row.id)).size).toBe(1);
+      expect(rows.some((row) => row.status === undefined && row.trigger === 'auto')).toBe(true);
+    },
+  );
+
   it('matches Grok’s automatic compaction notices within the running session', async () => {
     const { session, events, until } = await open((onEvent) =>
       provider.start({ cwd: '/work' }, onEvent),

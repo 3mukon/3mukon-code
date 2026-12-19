@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initI18n } from '../../i18n/renderer/i18n';
 import type { FilesBridge, OpenedFile, SaveResult } from '../shared/files';
 import { FileEditor, type EditorHandle } from './file-editor';
+import { FilePreview } from './file-preview';
 
 beforeAll(() => {
   initI18n(['en-US']);
@@ -66,6 +67,46 @@ async function show(file: OpenedFile, filePath = path) {
 
 const text = (value: string): OpenedFile => ({ kind: 'text', text: value, bom: false });
 
+describe('FilePreview', () => {
+  it('shows the original text if format detection fails, with a useful notice only for explicit formats', () => {
+    const { rerender, container } = render(
+      <FilePreview path="/tmp/NOTES" file={text('[INFO] Started')} />,
+    );
+    expect(container.textContent).toBe('[INFO] Started');
+    rerender(<FilePreview path="/tmp/README" file={text('<label>')} />);
+    expect(container.textContent).toBe('<label>');
+    rerender(<FilePreview path="/tmp/data.json" file={text('{bad')} />);
+    expect(screen.getByText(/Couldn’t parse JSON at line/)).toBeDefined();
+    expect(container.querySelector('pre')?.textContent).toBe('{bad');
+    expect(container.textContent).not.toContain('Switch to Raw');
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('opens only the target of a linked image without fetching a neighbour', () => {
+    const open = vi.fn();
+    const { container } = render(
+      <FilePreview
+        path="/outside/notes.md"
+        file={text('[![logo](icon.png)](guide.md)')}
+        onOpenFile={open}
+      />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'logo' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith('/outside/guide.md');
+  });
+
+  it('offers the image menu for the approved bytes', () => {
+    const menu = vi.fn();
+    const image = { mediaType: 'image/png', data: 'aW1n' };
+    render(
+      <FilePreview path="/tmp/image.png" file={{ kind: 'image', image }} onImageMenu={menu} />,
+    );
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'image.png' }));
+    expect(menu).toHaveBeenCalledExactlyOnceWith(image);
+  });
+});
+
 describe('FileEditor', () => {
   it('shows an image without an editor and follows image changes including decode errors', async () => {
     const image = (data: string): OpenedFile => ({
@@ -78,6 +119,9 @@ describe('FileEditor', () => {
     );
     expect(view).toBeNull();
     expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,aW1n');
+    write({ kind: 'notice', notice: 'missing' });
+    await reread();
+    expect(screen.getByText('photo.png no longer exists.')).toBeDefined();
     write(image('YmFk'));
     await reread();
     const changed = container.querySelector('img');
@@ -86,6 +130,47 @@ describe('FileEditor', () => {
     fireEvent.error(changed);
     expect(screen.getByText('photo.png couldn’t be displayed as an image.')).toBeDefined();
     expect(bridge.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps following a missing image through a retry, and offers a retry only while it shows a notice', async () => {
+    const image: OpenedFile = { kind: 'image', image: { mediaType: 'image/png', data: 'aW1n' } };
+    const { bridge, write } = fakeBridge(image);
+    const retries: ((() => void) | null)[] = [];
+    let handle: EditorHandle | null = null;
+    const { container } = render(
+      <FileEditor
+        bridge={bridge}
+        path="/project/photo.png"
+        view="raw"
+        onFormat={vi.fn()}
+        onUnsavedChange={vi.fn()}
+        onHandle={(given) => {
+          handle = given;
+        }}
+        onUnavailable={(retry) => {
+          retries.push(retry);
+        }}
+      />,
+    );
+    const settle = (action?: () => void) =>
+      act(async () => {
+        action?.();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    await settle();
+    expect(retries).toEqual([]);
+    write({ kind: 'notice', notice: 'missing' });
+    await settle(() => handle?.reread());
+    const retry = retries.at(-1);
+    if (typeof retry !== 'function') throw new Error('Expected a retry for the notice.');
+    await settle(retry);
+    expect(bridge.open).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('photo.png no longer exists.')).toBeDefined();
+    expect(handle).not.toBeNull();
+    write(image);
+    await settle(() => handle?.reread());
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,aW1n');
+    expect(retries.at(-1)).toBeNull();
   });
 
   it('reports the image limit separately from the text limit', async () => {

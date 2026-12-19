@@ -21,6 +21,7 @@ import {
   MailOpen,
   MessagesSquare,
   Monitor,
+  OctagonPause,
   PackageSearch,
   PanelRightClose,
   PanelRightOpen,
@@ -69,7 +70,7 @@ const actionIcons: Record<ToolAction, typeof Pencil> = {
   'list-agents': ListTree,
   'agent-started': Bot,
   'agent-interacted': MessagesSquare,
-  'agent-interrupted': CirclePause,
+  'agent-interrupted': OctagonPause,
   'agent-completed': CircleCheck,
 };
 
@@ -125,7 +126,8 @@ const changeKinds: Record<FileChange['kind'], ToolKind> = {
 };
 
 // One tool call as one entry, from its start to its end: a line with an icon of its kind in the colour
-// of its state, what it works on, the lines its changes add and remove, and Failed if it failed. Opened,
+// of its state, what it works on, the lines its changes add and remove, and Failed if it failed; a
+// subagent that was interrupted says Interrupted, its icon in the wait colour. Opened,
 // the entry shows the diff of each file the call changed, or else the images the call returned, and
 // its command and its output. A call that changed one file names it once, in the line; one that changed
 // several names each file above its diff.
@@ -165,6 +167,9 @@ export function ToolCall({ item }: { item: ToolItem }) {
       icon={icon}
       kind={kind}
       status={item.status}
+      {...(item.action === 'agent-interrupted'
+        ? { attention: true, note: t('sessions.tool.status.interrupted') }
+        : {})}
       title={title}
       bright={item.status === 'running' || item.changes.length > 0}
       {...(item.changes.length === 0 ? {} : { counts: countAll(item.changes) })}

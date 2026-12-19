@@ -4,6 +4,7 @@ import { ZoomableImage } from '../../ui/renderer/zoomable-image';
 import {
   MAX_EDITABLE_BYTES,
   MAX_IMAGE_BYTES,
+  type FileImage,
   type FileNotice,
   type OpenedFile,
 } from '../shared/files';
@@ -26,10 +27,12 @@ export function FilePreview({
   file,
   path,
   onOpenFile,
+  onImageMenu,
 }: {
   file: OpenedFile;
   path: string;
   onOpenFile?: (path: string) => void;
+  onImageMenu?: ((image: FileImage) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const [failed, setFailed] = useState<OpenedFile | null>(null);
@@ -37,11 +40,17 @@ export function FilePreview({
   if (file.kind === 'text') {
     const format = formatOf(path, file.text);
     return format === null ? (
-      <pre className="h-full overflow-auto p-5 font-mono text-[12.5px] whitespace-pre-wrap text-ink select-text">
+      <pre className="h-full overflow-auto p-5 font-mono text-[12.5px] whitespace-pre-wrap [overflow-wrap:anywhere] text-ink select-text">
         {file.text}
       </pre>
     ) : (
-      <RenderedView path={path} format={format.format} text={file.text} onOpenFile={onOpenFile} />
+      <RenderedView
+        preview={format}
+        path={path}
+        format={format.format}
+        text={file.text}
+        onOpenFile={onOpenFile}
+      />
     );
   }
   if (file.kind === 'image' && failed !== file) {
@@ -49,6 +58,13 @@ export function FilePreview({
       <ZoomableImage
         src={`data:${file.image.mediaType};base64,${file.image.data}`}
         label={name}
+        {...(onImageMenu === undefined
+          ? {}
+          : {
+              onMenu: () => {
+                onImageMenu(file.image);
+              },
+            })}
         title={t('files.preview.enlarge', { name })}
         className="grid size-full min-h-0 min-w-0 cursor-zoom-in place-items-center overflow-hidden p-4"
         imageClassName="min-h-0 max-h-full min-w-0 max-w-full object-contain"

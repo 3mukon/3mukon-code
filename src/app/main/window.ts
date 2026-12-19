@@ -61,7 +61,7 @@ export function createMainWindow(
       .catch(async () => {
         const answer = await windowPrompts(window).ask({
           message: t('links.failed'),
-          detail: t('links.detail'),
+          detail: `${t('links.detail')}\n\n${url}`,
           answers: [
             { id: 'copy', label: t('links.copy') },
             { id: 'cancel', label: t('links.cancel') },

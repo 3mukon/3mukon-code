@@ -370,6 +370,61 @@ describe('App', () => {
     expect(header()?.className).toContain('pl-[calc(84px');
   });
 
+  it('reads a file again in its panel when a link reaches the panel’s notice, opening no other', async () => {
+    const bridge = fakeBridge(
+      {
+        workspaces: [{ id: 'w1', name: 'web', path: '/Users/me/web', trusted: true }],
+        selectedId: 'w1',
+      },
+      [
+        {
+          id: 's1',
+          provider: 'codex-cli',
+          sessionId: 'thread-1',
+          cwd: '/Users/me/web',
+          title: 'Write the notes',
+          status: 'idle',
+          activeAt: 1,
+        },
+      ],
+    );
+    bridge.workspaces.listFolder = () =>
+      Promise.resolve({ entries: [{ name: 'notes.txt', kind: 'file' }] });
+    const open = vi
+      .fn<Bridge['files']['open']>()
+      .mockResolvedValueOnce({ kind: 'notice', notice: 'missing' })
+      .mockResolvedValue({ kind: 'text', text: 'Ready\n', bom: false });
+    bridge.files.open = open;
+    const followLink = vi.fn<Bridge['files']['followLink']>(() => Promise.resolve('open'));
+    bridge.files.followLink = followLink;
+    bridge.sessions.snapshot = () =>
+      Promise.resolve({
+        seq: 0,
+        state: {
+          ...initialSessionState(),
+          timeline: [{ type: 'message', id: 'm1', role: 'agent', text: '[Notes](notes.txt)' }],
+        },
+      });
+    await renderApp(bridge);
+    fireEvent.keyDown(screen.getByRole('treeitem', { name: 'web' }), { key: 'ArrowRight' });
+    fireEvent.keyDown(await screen.findByRole('treeitem', { name: 'notes.txt' }), {
+      key: 'ArrowDown',
+      metaKey: true,
+    });
+    const main = within(screen.getByRole('main'));
+    expect(await main.findByText('notes.txt no longer exists.')).toBeDefined();
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'Sessions' })).getByRole('button', {
+        name: /Write the notes/,
+      }),
+    );
+    fireEvent.click(await main.findByRole('link', { name: 'Notes' }));
+    expect(await main.findByRole('textbox', { name: 'notes.txt' })).toBeDefined();
+    expect(followLink).toHaveBeenCalledExactlyOnceWith('/Users/me/web/notes.txt');
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(main.getAllByRole('region', { name: 'notes.txt' })).toHaveLength(1);
+  });
+
   it('hides and shows the sidebar from its button as with ⌘B, opens it as the user left it, and gives the focus to the focused panel when it hides with the focus inside', async () => {
     const bridge = fakeBridge({
       workspaces: [{ id: 'w1', name: 'web', path: '/Users/me/web', trusted: true }],

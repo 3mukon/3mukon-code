@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, test, type ElectronApplication } from '@playwright/test';
@@ -165,6 +165,43 @@ async function showReply(app: ElectronApplication, text: string, cwd = summary.c
   return window;
 }
 
+test('compaction stays in view below a long task list in a small window', async () => {
+  await withApp(async (app) => {
+    const window = await showReply(app, 'Checking the project');
+    await app.evaluate(({ BrowserWindow }, channel) => {
+      const [main] = BrowserWindow.getAllWindows();
+      if (!main) throw new Error('No main window');
+      main.setSize(780, 510);
+      const tasks = Array.from({ length: 18 }, (_, index) => ({
+        text: 'Check file ' + String(index + 1),
+        status: 'pending',
+      }));
+      const events = [
+        { type: 'turn-started' },
+        { type: 'tasks', tasks },
+        { type: 'compaction', id: 'compact', status: 'running' },
+      ];
+      events.forEach((event, index) => {
+        main.webContents.send(channel, { id: 's1', seq: index + 1, event });
+      });
+    }, channels.sessions.event);
+    const progress = window.getByText('Compacting context', { exact: true });
+    await expect(progress).toBeInViewport({ ratio: 1 });
+    await expect(window.getByText('Check file 18')).toBeInViewport();
+    await expect(window.getByText('Working', { exact: true })).toHaveCount(0);
+    await app.evaluate(({ BrowserWindow }, channel) => {
+      BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
+        id: 's1',
+        seq: 4,
+        event: { type: 'compaction', id: 'compact' },
+      });
+    }, channels.sessions.event);
+    await expect(progress).toHaveCount(0);
+    await expect(window.getByText('Working', { exact: true })).toBeInViewport();
+    await expect(window.getByText('Context compacted', { exact: true })).toHaveCount(1);
+  }, '--lang=en-US');
+});
+
 test('a session hands web links to the browser without navigating the app', async () => {
   const web = 'https://example.com/docs?q=hello#intro';
   const local = 'http://localhost:3000/start';
@@ -192,6 +229,7 @@ test('a session hands web links to the browser without navigating the app', asyn
     await activity.getByRole('link', { name: 'Photo' }).click();
     await expect.poll(() => opened.jsonValue()).toEqual([web, local, image]);
     await expect(window.getByRole('alertdialog')).toContainText('default browser');
+    await expect(window.getByRole('alertdialog')).toContainText(image);
     await answerQuestion(window, 'Copy Link');
     await expect.poll(() => opened.jsonValue()).toEqual([web, local, image, `copied ${image}`]);
     await expect(activity).toBeVisible();
@@ -207,6 +245,7 @@ test('a session opens file links from its folder and reuses the editor with its 
     mkdirSync(folder, { recursive: true });
     const path = join(folder, '示例 file.ts');
     writeFileSync(path, 'const original = 1;');
+    writeFileSync(join(data, 'outside.md'), '# Notes');
     const window = await showReply(
       app,
       [
@@ -266,10 +305,7 @@ test('a linked screenshot can be previewed once and enlarged without granting ou
     const screenshot = await window.screenshot({ scale: 'css' });
     writeFileSync(png, screenshot);
     writeFileSync(join(workspace, 'local.png'), screenshot);
-    writeFileSync(
-      join(data, 'notes.md'),
-      '# Outside notes\\n\\n![Another image](screen%20shot.png)',
-    );
+    writeFileSync(join(data, 'notes.md'), '# Outside notes\n\n![Another image](screen%20shot.png)');
     await pickFolder(app, workspace);
     await window.getByRole('button', { name: 'Add workspace' }).click();
     await answerQuestion(window, 'Trust');
@@ -299,6 +335,20 @@ test('a linked screenshot can be previewed once and enlarged without granting ou
     await expect(enlarged).toHaveCount(0);
     await image.press('Enter');
     await expect(enlarged).toBeVisible();
+    const copied = await app.evaluateHandle(({ clipboard }) => {
+      const writes: number[] = [];
+      clipboard.write = (items) => {
+        writes.push(items.length);
+        return Promise.resolve();
+      };
+      return writes;
+    });
+    await enlarged.getByRole('img').click({ button: 'right' });
+    const copyImage = enlarged.getByRole('menuitem', { name: 'Copy Image' });
+    await expect(copyImage).toBeFocused();
+    await copyImage.click();
+    await expect.poll(() => copied.jsonValue()).toEqual([1]);
+    await expect(enlarged).toBeVisible();
     await enlarged.getByRole('img').dblclick();
     await expect(enlarged).toHaveCount(0);
     await link('Screenshot').click();
@@ -321,8 +371,55 @@ test('a linked screenshot can be previewed once and enlarged without granting ou
     await answerQuestion(window, 'Cancel');
     await notes.getByRole('button', { name: 'Close panel' }).click();
     await link('Local').click();
-    await expect(window.getByRole('button', { name: 'local.png' })).toBeVisible();
+    const local = window.getByRole('button', { name: 'local.png' });
+    await expect(local).toBeVisible();
     await expect(question).toHaveCount(0);
+    await local.click({ button: 'right' });
+    await expect(window.getByRole('menuitem', { name: 'Copy Image' })).toBeVisible();
+    await window.keyboard.press('Escape');
+    const file = join(workspace, 'local.png');
+    renameSync(file, file + '.bak');
+    const gone = window.getByText('local.png no longer exists.');
+    await expect(gone).toBeVisible();
+    // Following the link while the image is gone asks nothing and reuses the panel, which shows
+    // the image again once it returns.
+    await link('Local').click();
+    await expect(gone).toHaveCount(1);
+    await expect(window.getByRole('region', { name: 'local.png' })).toHaveCount(1);
+    await expect(question).toHaveCount(0);
+    renameSync(file + '.bak', file);
+    await expect(local).toBeVisible();
+  }, '--lang=en-US');
+});
+
+test('a linked image can retry a blocked file panel with one confirmation', async () => {
+  await withApp(async (app) => {
+    const data = realpathSync(await app.evaluate(({ app }) => app.getPath('userData')));
+    const project = join(data, 'project');
+    mkdirSync(project);
+    writeFileSync(join(data, 'NOTES'), '[INFO] Ready');
+    writeFileSync(join(data, 'thumb.png'), 'not an image');
+    symlinkSync(join(data, 'NOTES'), join(project, 'alias.txt'));
+    const window = await showReply(app, '[![Thumb](../thumb.png)](alias.txt)', project);
+    await pickFolder(app, project);
+    await window.getByRole('button', { name: 'Add workspace' }).click();
+    await answerQuestion(window, 'Trust');
+    const workspace = window.getByRole('treeitem', { name: 'project', exact: true });
+    await workspace.press('ArrowRight');
+    await workspace.getByRole('treeitem', { name: 'alias.txt' }).press('Enter');
+    const panel = window.getByRole('region', { name: 'alias.txt' });
+    await expect(panel).toContainText('outside the editor’s permissions');
+    const link = window.getByRole('link', { name: 'Thumb' });
+    await link.click();
+    await expect(window.getByRole('alertdialog')).toContainText(join(data, 'NOTES'));
+    await window.keyboard.press('Escape');
+    await expect(window.getByRole('alertdialog')).toHaveCount(0);
+    await expect(panel).toContainText('outside the editor’s permissions');
+    await link.press('Enter');
+    await answerQuestion(window, 'Preview Once');
+    await expect(panel).toContainText('[INFO] Ready');
+    await expect(panel.getByRole('textbox')).toHaveCount(0);
+    await expect(window.getByRole('alertdialog')).toHaveCount(0);
   }, '--lang=en-US');
 });
 

@@ -17,9 +17,13 @@ function MarkdownImage({ image, alt }: { image: MessageImage; alt: string }) {
 }
 
 // Leave images the message does not carry to the renderer's ordinary link handling.
-function messageImage(src: string, alt: string) {
+function messageImage(src: string, alt: string, linked: boolean) {
   const [, mediaType, data] = dataImage.exec(src) ?? [];
   if (mediaType === undefined || data === undefined) return undefined;
+  if (linked)
+    return (
+      <img src={src} alt={alt} draggable={false} className="max-h-64 max-w-full object-contain" />
+    );
   return <MarkdownImage image={{ mediaType, data }} alt={alt} />;
 }
 

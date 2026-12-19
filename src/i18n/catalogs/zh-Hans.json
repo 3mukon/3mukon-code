@@ -179,6 +179,7 @@
         "pending": "等待中",
         "running": "运行中",
         "completed": "已完成",
+        "interrupted": "已中断",
         "failed": "失败"
       },
       "app": {
@@ -533,6 +534,7 @@
   "files": {
     "preview": {
       "message": "预览工作区外的文件？",
+      "parseError": "无法解析 {{format}} 文件的第 {{line}} 行第 {{column}} 列。下方显示原文。",
       "detail": "仅限只读预览，关闭后再打开需重新确认。\n\n{{path}}",
       "open": "仅预览一次",
       "readOnly": "只读预览",
@@ -545,7 +547,7 @@
       "tooLarge": "{{name}} 超过 {{size}}，太大，无法在此编辑。",
       "missing": "{{name}} 已不存在。",
       "unreadable": "无法读取 {{name}}。",
-      "outside": "{{name}} 不在任何工作区中，无法在此打开。"
+      "outside": "{{name}} 指向的文件超出编辑器的访问权限。"
     },
     "changed": {
       "message": "此文件已在磁盘上更改。",
@@ -555,7 +557,7 @@
     "deleted": "此文件已从磁盘上移除。存储会重新写入它。",
     "failed": {
       "denied": "无法存储文件：你没有写入它的权限。",
-      "outside": "无法存储文件：它不在任何工作区中。",
+      "outside": "无法存储文件，目标位置超出编辑器的访问权限。",
       "failed": "无法存储文件。"
     },
     "bar": {

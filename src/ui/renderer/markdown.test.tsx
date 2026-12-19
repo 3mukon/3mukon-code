@@ -84,6 +84,23 @@ describe('Markdown', () => {
     expect(screen.getByTestId('drawn').textContent).toBe('chart:img/chart.png');
   });
 
+  it('uses the outer destination once when an image labels a link', () => {
+    const onLink = vi.fn();
+    const { container } = render(
+      <Markdown
+        text="[![Thumb](../NOTES)](../doc.md) [![Badge](https://example.com/badge.png)](https://example.com/docs)"
+        onLink={onLink}
+      />,
+    );
+    expect(container.querySelector('a a')).toBeNull();
+    expect(screen.getAllByRole('link')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('link', { name: 'Thumb' }));
+    expect(onLink).toHaveBeenCalledExactlyOnceWith('../doc.md');
+    expect(screen.getByRole('link', { name: 'Badge' }).getAttribute('href')).toBe(
+      'https://example.com/docs',
+    );
+  });
+
   it('leaves unsupported addresses as text and keeps fragments on the page', () => {
     const onLink = vi.fn();
     render(

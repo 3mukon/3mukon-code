@@ -181,13 +181,17 @@ describe('ToolCall’s native actions', () => {
     ['list-agents', 'list-tree'],
     ['agent-started', 'bot'],
     ['agent-interacted', 'messages-square'],
-    ['agent-interrupted', 'circle-pause'],
+    ['agent-interrupted', 'octagon-pause'],
     ['agent-completed', 'circle-check'],
   ] as const)('marks %s with its own decorative icon', (action, icon) => {
     const { container } = render(<ToolCall item={tool({ action, title: 'Activity' })} />);
     expect(container.querySelector('svg')?.classList.contains(`lucide-${icon}`)).toBe(true);
     expect(container.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     expect(screen.getByText('Activity')).toBeDefined();
+    if (action === 'agent-interrupted') {
+      expect(screen.getByText('Interrupted')).toBeDefined();
+      expect(container.querySelector('svg.text-wait')).toBeTruthy();
+    }
   });
 });
 

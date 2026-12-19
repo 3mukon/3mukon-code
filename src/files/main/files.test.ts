@@ -77,6 +77,7 @@ describe('FileService', () => {
       kind: 'notice',
       notice: 'unreadable',
     });
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('checks the destination of a workspace link and refuses a change during confirmation', async () => {

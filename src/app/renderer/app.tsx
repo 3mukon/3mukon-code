@@ -69,6 +69,7 @@ import { AutomationCall } from '../../sessions/renderer/automation-call';
 import { deliveryOn, sharingTag, sharingWords } from '../../sessions/renderer/automation-labels';
 import { GrantsLine } from '../../sessions/renderer/automation-grants';
 import { AutomationLine } from '../../sessions/renderer/automation-line';
+import { timelineActions } from '../../sessions/renderer/timeline-actions';
 import { SessionPage, type AccountViews } from '../../sessions/renderer/session-page';
 import type { CommandActions } from '../../sessions/renderer/shell-block';
 import { SessionsSection } from '../../sessions/renderer/sessions-section';
@@ -185,22 +186,43 @@ export function App({ bridge }: { bridge: Bridge }) {
     // releases it, and a later panel for the same path cannot reuse that approval.
     const previews = new WeakMap<PanelContent, OpenedFile>();
     const pending = new Set<string>();
-    const focus = (path: string) => {
-      const shown = panelsOf(panels.latest().layout).find(
+    const retries = new Map<string, () => void>();
+    const onUnavailable = (id: string, retry: (() => void) | null) => {
+      if (retry === null) retries.delete(id);
+      else retries.set(id, retry);
+    };
+    const shownAt = (path: string) =>
+      panelsOf(panels.latest().layout).find(
         (panel) => panel.content.kind === 'file' && panel.content.path === path,
       );
-      if (shown === undefined) return false;
-      panels.focus(shown.id);
-      return true;
+    // A panel that shows a notice can take the file again: an editor reads it once more, and
+    // a link's new answer replaces a preview's notice. An agent's presented panel keeps its
+    // content, since a confirmed snapshot must never become a presentation.
+    const reusable = (panel: Panel) =>
+      panel.presented !== undefined ||
+      (!retries.has(panel.id) && previews.get(panel.content)?.kind !== 'notice');
+    const reuse = (panel: Panel) => {
+      panels.focus(panel.id);
+      retries.get(panel.id)?.();
     };
     const open = (path: string, preview?: OpenedFile) => {
-      if (focus(path)) return;
+      const shown = shownAt(path);
+      if (shown && (reusable(shown) || (preview === undefined && retries.has(shown.id)))) {
+        reuse(shown);
+        return;
+      }
       const content: PanelContent = { kind: 'file', path };
       if (preview !== undefined) previews.set(content, preview);
-      panels.open([content]);
+      if (shown) panels.show(shown.id, content);
+      else panels.open([content]);
     };
     const follow = (path: string) => {
-      if (focus(path) || pending.has(path)) return;
+      const shown = shownAt(path);
+      if (shown && reusable(shown)) {
+        reuse(shown);
+        return;
+      }
+      if (pending.has(path)) return;
       pending.add(path);
       bridge.files
         .followLink(path)
@@ -216,7 +238,13 @@ export function App({ bridge }: { bridge: Bridge }) {
           pending.delete(path);
         });
     };
-    return { open, follow, previews };
+    return {
+      open,
+      follow,
+      previews,
+      onUnavailable,
+      onImageMenu: timelineActions(bridge.sessions).imageMenu,
+    };
   });
   const openItem = (item: TreeItem) => {
     if (item.kind === 'file') files.open(item.path);
@@ -229,7 +257,11 @@ export function App({ bridge }: { bridge: Bridge }) {
     },
     [files],
   );
-  const fileEditors = useFileEditors(bridge.files, { onOpenFile: files.follow });
+  const fileEditors = useFileEditors(bridge.files, {
+    onOpenFile: files.follow,
+    onImageMenu: files.onImageMenu,
+    onUnavailable: files.onUnavailable,
+  });
   // The session whose oldest waiting request takes the keyboard focus, each time the key changes.
   const [requestFocus, setRequestFocus] = useState<{ sessionId: string; key: number } | null>(null);
 
@@ -693,7 +725,14 @@ export function App({ bridge }: { bridge: Bridge }) {
         return {
           detail: t('files.preview.readOnly'),
           detailTitle: content.path,
-          body: <FilePreview file={preview} path={content.path} onOpenFile={files.follow} />,
+          body: (
+            <FilePreview
+              file={preview}
+              path={content.path}
+              onOpenFile={files.follow}
+              onImageMenu={files.onImageMenu}
+            />
+          ),
         };
       }
       const file = fileEditors.panel(panel.id, content.path);

@@ -823,7 +823,11 @@ class GrokSession implements ProviderSession {
   private runningPrompt: string | null = null;
   private grokTurn: string | null = null;
   // Grok's automatic compaction notices have no ACP compaction id.
-  private autoCompaction: string | undefined;
+  private autoCompaction: { id: string; paired: boolean } | undefined;
+  private readonly acpCompactions = new Map<
+    string,
+    { id: string; running: boolean; paired: boolean }
+  >();
   // The process switch under way, which a message waits for; it never rejects.
   private switching: Promise<void> | null = null;
 
@@ -1361,6 +1365,10 @@ class GrokSession implements ProviderSession {
           this.accept(messages, notices);
         }
         for (const event of this.translator.update(update)) {
+          if (event.type === 'compaction' && !this.replaying && this.turnRunning) {
+            this.acpCompaction(event);
+            continue;
+          }
           this.onEvent(
             appTool !== undefined &&
               event.type === 'tool' &&
@@ -1418,14 +1426,34 @@ class GrokSession implements ProviderSession {
     };
   }
 
+  // A provider can report one compaction through both channels. Pair only overlapping
+  // starts, in either order. Retain the mapping until turn end for late outcomes.
+  private acpCompaction(event: Extract<SessionEvent, { type: 'compaction' }>): void {
+    let entry = this.acpCompactions.get(event.id);
+    if (!entry) {
+      const auto = this.autoCompaction;
+      const pair = auto !== undefined && !auto.paired && event.status === 'running';
+      entry = { id: pair ? auto.id : event.id, running: false, paired: pair };
+      if (pair) auto.paired = true;
+      this.acpCompactions.set(event.id, entry);
+    }
+    entry.running = event.status === 'running';
+    this.onEvent({ ...event, id: entry.id });
+  }
+
   private handleCompaction(kind: string): boolean {
     if (kind === 'auto_compact_started') {
       if (this.autoCompaction !== undefined) return true;
       this.translator.endMessage();
-      this.autoCompaction = randomUUID();
+      const candidates = [...this.acpCompactions.values()].filter(
+        (entry) => entry.running && !entry.paired,
+      );
+      const pair = candidates.length === 1 ? candidates[0] : undefined;
+      if (pair) pair.paired = true;
+      this.autoCompaction = { id: pair?.id ?? randomUUID(), paired: pair !== undefined };
       this.onEvent({
         type: 'compaction',
-        id: this.autoCompaction,
+        id: this.autoCompaction.id,
         status: 'running',
         trigger: 'auto',
       });
@@ -1437,7 +1465,7 @@ class GrokSession implements ProviderSession {
       kind !== 'auto_compact_cancelled'
     )
       return false;
-    const id = this.autoCompaction;
+    const id = this.autoCompaction?.id;
     if (id === undefined) return true;
     this.autoCompaction = undefined;
     this.translator.endMessage();
@@ -1757,6 +1785,7 @@ class GrokSession implements ProviderSession {
     this.turnRunning = false;
     this.grokTurn = null;
     this.autoCompaction = undefined;
+    this.acpCompactions.clear();
     this.withdrawAll();
     this.translator.endMessage();
     this.onEvent(event);

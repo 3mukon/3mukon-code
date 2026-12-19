@@ -626,6 +626,27 @@ describe('a compaction', () => {
     }
   });
 
+  it('keeps progress below approvals and tasks until it settles in its original place', () => {
+    const state = applyEvent(
+      {
+        ...initialSessionState(),
+        turnRunning: true,
+        tasks: [{ text: 'Last task', status: 'pending' }],
+      },
+      { type: 'compaction', id: 'c', status: 'running' },
+    );
+    const { container, rerender } = render(
+      <Timeline state={state} agent="Codex" hostRequests={<p>Awaiting approval</p>} />,
+    );
+    const line = screen.getByRole('status');
+    expect(container.lastElementChild).toBe(line);
+    expect(container.textContent).toMatch(/Awaiting approvalLast taskCompacting context/);
+    rerender(<Timeline state={applyEvent(state, { type: 'compaction', id: 'c' })} agent="Codex" />);
+    expect(container.firstElementChild).toBe(line);
+    expect(line.textContent).toBe('Context compacted');
+    expect(screen.getByText('Working')).toBeDefined();
+  });
+
   it('distinguishes failed and cancelled compactions from completions', () => {
     render(
       <Timeline

@@ -1,6 +1,11 @@
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type FilesBridge, type OpenedFile, type SaveResult } from '../shared/files';
+import {
+  type FileImage,
+  type FilesBridge,
+  type OpenedFile,
+  type SaveResult,
+} from '../shared/files';
 import { FilePreview } from './file-preview';
 import { PHRASES } from './editor-setup';
 import { formatOf, type FileFormat } from './formats';
@@ -45,6 +50,8 @@ interface FileEditorProps {
   onFormat: (found: FoundFormat | null) => void;
   // Opens another file in a panel, as a link in a rendered Markdown file asks.
   onOpenFile?: ((path: string) => void) | undefined;
+  onImageMenu?: ((image: FileImage) => void) | undefined;
+  onUnavailable?: (retry: (() => void) | null) => void;
 }
 
 // A file's panel body: the file in the editor, or a notice for a file it cannot edit, and, for a file in
@@ -62,9 +69,25 @@ export function FileEditor({
   onHandle,
   onFormat,
   onOpenFile,
+  onImageMenu,
+  onUnavailable,
 }: FileEditorProps) {
   const { t } = useTranslation();
   const [opened, setOpened] = useState<OpenedFile | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [watchImage, setWatchImage] = useState(false);
+  const unavailable = useEffectEvent((retry: (() => void) | null) => {
+    onUnavailable?.(retry);
+  });
+  useEffect(() => {
+    if (opened?.kind !== 'notice') return;
+    unavailable(() => {
+      setAttempt((value) => value + 1);
+    });
+    return () => {
+      unavailable(null);
+    };
+  }, [opened]);
   // The text as the editor holds it, which the rendered view shows, and the file's format.
   const [text, setText] = useState('');
   const [format, setFormat] = useState<FileFormat | null>(null);
@@ -86,6 +109,8 @@ export function FileEditor({
       (file) => {
         if (!live) return;
         setOpened(file);
+        // A retry that still finds a notice keeps watching an image that went missing.
+        if (file.kind !== 'notice') setWatchImage(file.kind === 'image');
         if (file.kind !== 'text') return;
         setText(file.text);
         const found = formatOf(path, file.text);
@@ -105,7 +130,7 @@ export function FileEditor({
     return () => {
       live = false;
     };
-  }, [bridge, path]);
+  }, [attempt, bridge, path]);
 
   const reportUnsaved = useEffectEvent((unsaved: boolean) => {
     onUnsavedChange(unsaved);
@@ -125,27 +150,34 @@ export function FileEditor({
 
   // Only images opened under the editor's normal permissions follow changes on disk.
   useEffect(() => {
-    if (opened?.kind !== 'image') return;
-    let live = true;
+    // A temporary disappearance must not unregister this panel. Only the latest
+    // read may win when a file is replaced several times in quick succession.
+    if (!watchImage) return;
+    let revision = 0;
     handOver({
       unsaved: () => false,
       save: () => Promise.resolve(true),
       reread: () => {
+        const current = ++revision;
         bridge.open(path).then(
           (file) => {
-            if (live) setOpened(file);
+            if (revision !== current) return;
+            if (file.kind === 'text') {
+              setWatchImage(false);
+              setAttempt((value) => value + 1);
+            } else setOpened(file);
           },
           () => {
-            if (live) setOpened({ kind: 'notice', notice: 'unreadable' });
+            if (revision === current) setOpened({ kind: 'notice', notice: 'unreadable' });
           },
         );
       },
     });
     return () => {
-      live = false;
+      revision += 1;
       handOver(null);
     };
-  }, [bridge, path, opened]);
+  }, [bridge, path, watchImage]);
 
   useEffect(() => {
     if (opened?.kind !== 'text' || host.current === null) return;
@@ -220,7 +252,8 @@ export function FileEditor({
   };
 
   if (opened === null) return <div aria-busy="true" />;
-  if (opened.kind !== 'text') return <FilePreview file={opened} path={path} />;
+  if (opened.kind !== 'text')
+    return <FilePreview file={opened} path={path} onImageMenu={onImageMenu} />;
   return (
     <div onKeyDown={onKeyDown} className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]">
       <div role="status">

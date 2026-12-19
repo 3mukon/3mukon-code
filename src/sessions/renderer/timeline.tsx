@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, type ReactNode } from 'react';
+import { createContext, Fragment, memo, useContext, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CircleAlert,
@@ -95,7 +95,9 @@ interface TimelineProps {
 // approvals and questions, as the page's composer renders them, and under a tool call, or in place of
 // its entry, what whoever composes the page gives it; errors, then the agent's task list
 // with finished rows struck through and the current one bright, and Working while a turn runs, with
-// the provider's retry of a failed request to the model under it while it retries.
+// the provider's retry of a failed request to the model under it while it retries. A compaction
+// that runs shows last, below the task list and what waits on the user, in Working's place, and
+// settles where it started.
 export function Timeline({
   state,
   from = 0,
@@ -110,60 +112,71 @@ export function Timeline({
   const { t } = useTranslation();
   const working = pending !== undefined || state?.turnRunning === true;
   const items = state?.timeline.slice(from) ?? [];
-  const compacting = items.some((item) => item.type === 'compaction' && item.status === 'running');
   const oldestWaiting = state === null ? undefined : openRequests(state)[0]?.id;
   const first =
     firstFrom === undefined
       ? undefined
       : state?.timeline.find((item) => item.type === 'message' && item.role === 'user');
+  const item = ({ item: entry, index }: Placed) => (
+    <Item
+      key={keyOf(entry, index)}
+      item={entry}
+      agent={agent}
+      oldestWaiting={oldestWaiting}
+      {...(entry === first && firstFrom !== undefined ? { from: firstFrom } : {})}
+      {...(renderRequest === undefined ? {} : { renderRequest })}
+    />
+  );
+  // Keep the same keyed entry as it moves from the progress position back into history.
+  // Fold before moving it so a compaction still separates runs of tool calls.
+  const progress: ReactNode[] = [];
+  const rows: ReactNode[] = [];
+  for (const row of foldRuns(items, from)) {
+    if (row.type === 'run') {
+      rows.push(
+        <ToolRun key={runKey(row)} calls={row.calls} failed={row.failed}>
+          {row.items.map(item)}
+        </ToolRun>,
+      );
+    } else if (row.item.type === 'compaction' && row.item.status === 'running') {
+      progress.push(item(row));
+    } else {
+      rows.push(item(row));
+    }
+  }
+  rows.push(
+    <Fragment key="session-footer">
+      {pending !== undefined && (
+        <Message role="user" text={pending.text} images={pending.images} agent={agent} />
+      )}
+      {hostRequests}
+      {state !== null && state.tasks.length > 0 && (
+        <ul className="my-3">
+          {state.tasks.map((task, index) => (
+            <li
+              key={`${String(index)}:${task.text}`}
+              className={`flex items-baseline gap-3 ${taskLook[task.status]}`}
+            >
+              <span className="-translate-y-0.5">
+                <StatusDot status={taskDots[task.status]} />
+              </span>
+              <span className="min-w-0">{task.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {working && progress.length === 0 && (
+        <p className="mt-3 text-faint after:animate-blink after:content-['…'] motion-reduce:after:animate-none">
+          {t('sessions.page.working')}
+        </p>
+      )}
+      {working && state?.retrying !== undefined && <RetryNotice retrying={state.retrying} />}
+    </Fragment>,
+    ...progress,
+  );
   return (
     <ToolExtras.Provider value={renderToolExtra}>
-      <ToolCalls.Provider value={renderToolCall}>
-        {foldRuns(items, from).map((row) => {
-          const item = ({ item: entry, index }: Placed) => (
-            <Item
-              key={keyOf(entry, index)}
-              item={entry}
-              agent={agent}
-              oldestWaiting={oldestWaiting}
-              {...(entry === first && firstFrom !== undefined ? { from: firstFrom } : {})}
-              {...(renderRequest === undefined ? {} : { renderRequest })}
-            />
-          );
-          return row.type === 'item' ? (
-            item(row)
-          ) : (
-            <ToolRun key={runKey(row)} calls={row.calls} failed={row.failed}>
-              {row.items.map(item)}
-            </ToolRun>
-          );
-        })}
-        {pending !== undefined && (
-          <Message role="user" text={pending.text} images={pending.images} agent={agent} />
-        )}
-        {hostRequests}
-        {state !== null && state.tasks.length > 0 && (
-          <ul className="my-3">
-            {state.tasks.map((task, index) => (
-              <li
-                key={`${String(index)}:${task.text}`}
-                className={`flex items-baseline gap-3 ${taskLook[task.status]}`}
-              >
-                <span className="-translate-y-0.5">
-                  <StatusDot status={taskDots[task.status]} />
-                </span>
-                <span className="min-w-0">{task.text}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {working && !compacting && (
-          <p className="mt-3 text-faint after:animate-blink after:content-['…'] motion-reduce:after:animate-none">
-            {t('sessions.page.working')}
-          </p>
-        )}
-        {working && state?.retrying !== undefined && <RetryNotice retrying={state.retrying} />}
-      </ToolCalls.Provider>
+      <ToolCalls.Provider value={renderToolCall}>{rows}</ToolCalls.Provider>
     </ToolExtras.Provider>
   );
 }
@@ -349,7 +362,12 @@ const Item = memo(function Item({ item, agent, from, oldestWaiting, renderReques
       const tone = running ? 'text-run' : item.status === 'failed' ? 'text-del' : 'text-faint';
       const label = item.status ?? (item.trigger === 'auto' ? 'auto' : 'manual');
       return (
-        <p className={`my-3 flex items-start gap-2 ${tone}`} role={running ? 'status' : undefined}>
+        <p
+          className={`my-3 flex items-start gap-2 ${tone}`}
+          role={running ? 'status' : undefined}
+          aria-live="polite"
+          aria-atomic="true"
+        >
           <FoldVertical className="mt-1 size-3.5 shrink-0" />
           <span
             className={

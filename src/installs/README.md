@@ -25,7 +25,7 @@ tags: []
   - `prepare` downloads the pinned copy where the app would run its own and has none of the pinned version. There is one download per provider at a time, which every caller shares. Where it fails, an older copy the adapter drives runs, and the failure stays in the view until a download succeeds.
 - **Versions** (`main/find.ts`, `Versions`):
   - A CLI's `--version`, its output and error streams together, is read once per file: by its real path, size, modification time and inode. A file that changes is read anew, and one whose version could not be read is asked again after a minute.
-  - `main/version.ts` orders versions as semantic versioning does.
+  - `shared/version.ts` orders versions as semantic versioning does.
 - **The copies** (`main/copies.ts`, `Copies`):
   - They live in `providers/<provider>/<version>/` in the app's data folder. A copy appears under its version's name only once it is whole, renamed from a staging folder in the same folder.
   - A copy runs only while the folders on the way are the user's own, are not links, and only the user may write to them, and while its binary is a file that only the user may change.

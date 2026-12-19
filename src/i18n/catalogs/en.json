@@ -184,6 +184,7 @@
         "pending": "Waiting",
         "running": "Running",
         "completed": "Done",
+        "interrupted": "Interrupted",
         "failed": "Failed"
       },
       "app": {
@@ -539,6 +540,7 @@
   "files": {
     "preview": {
       "message": "Preview a file outside your workspaces?",
+      "parseError": "Couldn’t parse {{format}} at line {{line}}, column {{column}}. Showing the original text.",
       "detail": "This file opens read-only. Closing the preview ends this permission.\n\n{{path}}",
       "open": "Preview Once",
       "readOnly": "Read-only preview",
@@ -551,7 +553,7 @@
       "tooLarge": "{{name}} is larger than {{size}}, too large to edit here.",
       "missing": "{{name}} no longer exists.",
       "unreadable": "{{name}} can’t be read.",
-      "outside": "{{name}} isn’t in a workspace, so it can’t be opened here."
+      "outside": "The destination of {{name}} is outside the editor’s permissions."
     },
     "changed": {
       "message": "This file changed on disk.",
@@ -561,7 +563,7 @@
     "deleted": "This file was removed from disk. Saving writes it again.",
     "failed": {
       "denied": "The file couldn’t be saved: you don’t have permission to write it.",
-      "outside": "The file couldn’t be saved: it isn’t in a workspace.",
+      "outside": "The file couldn’t be saved because its destination is outside the editor’s permissions.",
       "failed": "The file couldn’t be saved."
     },
     "bar": {

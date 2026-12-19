@@ -39,6 +39,7 @@ import {
   Wrench as LucideWrench,
   X as LucideX,
   CirclePause as LucideCirclePause,
+  OctagonPause as LucideOctagonPause,
   CircleStop as LucideCircleStop,
   Cpu as LucideCpu,
   GitBranchPlus as LucideGitBranchPlus,
@@ -117,6 +118,7 @@ export const PanelLeft = decorative(LucidePanelLeft);
 export const PanelRight = decorative(LucidePanelRight);
 export const Inbox = decorative(LucideInbox);
 export const CirclePause = decorative(LucideCirclePause);
+export const OctagonPause = decorative(LucideOctagonPause);
 export const CircleStop = decorative(LucideCircleStop);
 export const Cpu = decorative(LucideCpu);
 export const GitBranchPlus = decorative(LucideGitBranchPlus);

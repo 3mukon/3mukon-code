@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from 'react';
+import { createContext, memo, useContext, useMemo, type ReactNode } from 'react';
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -19,10 +19,13 @@ const dataImage = /^data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/;
 // The window hands new-window requests to the browser without starting a navigation of the app.
 const webLink = /^https?:/i;
 
+// An image inside a link is its label. It must not add a second interactive target.
+const InsideLink = createContext(false);
+
 export interface MarkdownProps {
   text: string;
   // Draws local or embedded images. An image left undrawn or on the web becomes a link.
-  image?: (src: string, alt: string) => ReactNode;
+  image?: (src: string, alt: string, linked: boolean) => ReactNode;
   // Opens a file path. Without this callback a file link shows as text.
   onLink?: (href: string) => void;
   // A document's look, as a file shows: headings each a size of its own, and text at a readable width
@@ -59,7 +62,7 @@ function componentsFor({
         }}
         className="text-accent underline underline-offset-2"
       >
-        {children}
+        <InsideLink value={true}>{children}</InsideLink>
       </a>
     );
   };
@@ -130,11 +133,13 @@ function componentsFor({
       </td>
     ),
     hr: () => <hr className="my-3 border-line" />,
-    img: ({ src, alt }) => {
+    img: function Image({ src, alt }) {
+      const linked = useContext(InsideLink);
       const address = typeof src === 'string' ? src : '';
       if (address === '') return null;
-      const drawn = webLink.test(address) ? undefined : image?.(address, alt ?? '');
-      return drawn ?? link(address, alt === undefined || alt === '' ? address : alt);
+      const drawn = webLink.test(address) ? undefined : image?.(address, alt ?? '', linked);
+      const label = alt === undefined || alt === '' ? address : alt;
+      return drawn ?? (linked ? label : link(address, label));
     },
   };
 }
