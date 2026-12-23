@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { z } from 'zod';
 import type { ChromeProfileConnection } from '../../browser/main/chrome-profile';
 import {
@@ -5,9 +6,10 @@ import {
   type BrowserIncident,
   type BrowserResources,
 } from '../../browser/main/embedded';
-import { displayAddress, webAddress, type EmbeddedEngine } from '../../browser/main/page';
+import { displayAddress, refused, webAddress, type EmbeddedEngine } from '../../browser/main/page';
 import { SCRIPT_LIMITS } from '../../browser/main/page-script';
 import type { BrowserTabRef } from '../../browser/shared/browser';
+import type { FileService } from '../../files/main/files';
 import type { ArgumentReason } from '../../sessions/shared/automation';
 import type { AutomationBroker } from '../../toolset/main/broker';
 import type {
@@ -122,12 +124,21 @@ function incidents(context: ExecutionContext) {
 
 // Whether a panel of the session shows its tab, which a call records as it is made.
 type InPanel = (owner: string, tab: BrowserTabRef) => boolean;
+type ReadHtml = FileService['browserHtml'];
+const htmlPath = /^\/.*\.[hH][tT][mM][lL]?$/;
+// Why a file cannot open, so that the agent knows its next step.
+const htmlReasons = {
+  outside: 'html-outside-workspaces',
+  binary: 'html-requires-utf8-text',
+  'too-large': 'html-too-large',
+} satisfies Record<string, ArgumentReason>;
 
 export function embeddedBrowser(
   engine: EmbeddedEngine,
   getBroker: () => AutomationBroker,
   chrome?: ChromeBrowser,
   inPanel: InPanel = () => false,
+  readHtml?: ReadHtml,
 ) {
   const resources: BrowserResources = {
     register: (owner, spec) => getBroker().register(owner, spec),
@@ -143,7 +154,7 @@ export function embeddedBrowser(
     handBack: (owner, tab) => getBroker().handBack(owner, tab),
   };
   const browser = new EmbeddedBrowser(engine, resources);
-  return { browser, tools: browserTools(browser, chrome, inPanel) };
+  return { browser, tools: browserTools(browser, chrome, inPanel, readHtml) };
 }
 
 type ChromeBrowser = Pick<ChromeProfileConnection, 'liveTab' | 'requirement'>;
@@ -156,29 +167,52 @@ export function browserTools(
   browser: EmbeddedBrowser,
   chrome?: ChromeBrowser,
   inPanel: InPanel = () => false,
+  readHtml?: ReadHtml,
 ): AutomationTool[] {
   return [
     define(
       'browser_open',
-      "Open a browser tab to work on websites in, at an address where you give one, which it opens and gives back as browser_navigate would, approval included. Where its page did not settle in time, the tab comes back with navigation unverified; use browser_navigate for the tab's later pages. Prefer the app's own browser: sharing none, the default, for public pages or isolated work, or app for the shared app profile's sign-ins; global uses the connected Chrome profile. Each shared tab has its own operation grant. A shared profile may not be signed in to a site: when a page asks for a sign-in, never enter credentials yourself; present the tab at once with panel_present and ask the user to sign in and hand it back.",
-      z.strictObject({
-        sharing: z
-          .enum(['none', 'app', 'global'])
-          .optional()
-          .describe(
-            'Whose sign-ins the tab shares: none, a profile of its own, when left out; app, the app profile’s; global, the connected Chrome profile’s.',
-          ),
-        url: url
-          .optional()
-          .describe(
-            `An HTTP or HTTPS address to open the tab at, as browser_navigate would; without one, the tab has no page yet. ${ownPages}`,
-          ),
-      }),
+      "Open a background browser tab for a website or an interactive local HTML file. For a static document use panel_present with a file item. For a self-contained prototype or chart that needs JavaScript, pass file and present the resulting browser tab when needed. A URL opens as browser_navigate would, approval included. A page that did not settle returns navigation unverified. Prefer the app's own browser with sharing none for isolated work or app for the shared profile's sign-ins. Global uses the connected Chrome profile. Each shared tab has its own operation grant. When a page asks for sign-in, never enter credentials yourself. Present the tab at once with panel_present and ask the user to sign in and hand it back.",
+      z
+        .strictObject({
+          sharing: z
+            .enum(['none', 'app', 'global'])
+            .optional()
+            .describe(
+              'Whose sign-ins the tab shares: none, a profile of its own, when left out; app, the app profile’s; global, the connected Chrome profile’s.',
+            ),
+          url: url
+            .optional()
+            .describe(
+              `An HTTP or HTTPS address. Omit both url and file for a blank tab. ${ownPages}`,
+            ),
+          file: z
+            .string()
+            .max(4096)
+            // JSON Schema preserves the pattern but drops JavaScript's /i flag.
+            .regex(htmlPath)
+            .refine((path) => htmlPath.test(path) && !path.includes('\0'), {
+              params: { reason: 'absolute-html-path-required' satisfies ArgumentReason },
+            })
+            .optional()
+            .describe(
+              'Absolute path to a saved .html or .htm file in the session folder, or with full access in any of the app’s workspaces (UTF-8, up to 5 MB). Use without url, with sharing none. Requires workspace write or full access. Inline scripts run offline. Other files and pages, eval, new Function, workers, blob URLs, cookies and IndexedDB are unavailable. localStorage and sessionStorage reset on reload. Use a new actionId to reopen in the same turn after edits, creation or closing. Close old tabs with browser_close when finished (8 tabs per session).',
+            ),
+        })
+        .refine(
+          ({ file, url, sharing }) =>
+            file === undefined || (url === undefined && (sharing ?? 'none') === 'none'),
+          {
+            path: ['file'],
+            params: { reason: 'file-requires-no-url-or-sharing' satisfies ArgumentReason },
+            message: 'Open a local HTML file without url or shared sign-ins.',
+          },
+        ),
       ({ sharing }) => {
         const setup = sharing === 'global' ? chrome?.requirement() : undefined;
         return setup ? { ...metadata, setup } : metadata;
       },
-      async ({ sharing, url }, { owner, signal }) => {
+      async ({ sharing, url, file }, { owner, signal }) => {
         // A saved connection that is coming back, as after the app starts, is waited for.
         const connected = sharing === 'global' ? await chrome?.liveTab(signal) : undefined;
         if (signal.aborted)
@@ -196,46 +230,61 @@ export function browserTools(
         const outcome = browser.open(owner, sharing ?? 'none', signal, connected ?? undefined);
         if (outcome.status !== 'verified') return { outcome };
         const tab = outcome.value;
-        // An address is the call's second step (ADR-0045): the new tab's navigation, which the broker
-        // checks and approves as browser_navigate's; should it be refused or lost, the tab closes again.
+        const result = { status: 'verified' as const, value: { ...tab } };
+        if (url === undefined && file === undefined) return { outcome: result };
+
+        // The broker checks the new tab before it gets a page (ADR-0045). A local
+        // document supplies executable code, so apply both script and file-pick policy.
+        const plan: ExecutionPlan = {
+          ...tabPlan(tab, file === undefined ? 'navigate' : 'mutate', inPanel(owner, tab)),
+          mayActivate: browser.isExternal(owner, tab),
+        };
+        if (file !== undefined) plan.files = [{ kind: 'pick', path: file }];
+        else if (url !== undefined) plan.browserAddress = displayAddress(url) ?? undefined;
+
         return {
-          outcome: { status: 'verified', value: { ...tab } },
-          ...(url === undefined
-            ? {}
-            : {
-                next: {
-                  plan: {
-                    ...tabPlan(tab, 'navigate', inPanel(owner, tab)),
-                    mayActivate: browser.isExternal(owner, tab),
-                    browserAddress: displayAddress(url) ?? undefined,
-                  },
-                  execute: async (context: ExecutionContext) => {
-                    const navigated = await browser.navigate(
-                      context.owner,
-                      tab,
-                      url,
-                      context.signal,
-                      incidents(context),
-                    );
-                    // A navigation that went out leaves the tab open, as browser_navigate's would,
-                    // and the result names it, unverified where its page did not settle in time.
-                    if (navigated.status === 'dispatched')
-                      return {
-                        outcome: {
-                          status: 'verified',
-                          value: { ...tab, navigation: 'unverified' },
-                        },
-                      };
-                    if (navigated.status !== 'verified') return { outcome: navigated };
-                    return {
-                      outcome: { status: 'verified', value: { ...tab, ...navigated.value } },
-                    };
-                  },
-                  undo: async () => {
-                    await browser.closeTab(owner, tab);
-                  },
-                },
-              }),
+          outcome: result,
+          next: {
+            plan,
+            execute: async (context: ExecutionContext) => {
+              let destination: string | { name: string; text: string };
+              if (url !== undefined) destination = url;
+              else {
+                const [checked] = context.paths;
+                if (!file || !checked || !readHtml)
+                  return { outcome: refused('file-scope-unverifiable') };
+                const text = await readHtml(file, checked);
+                if (text === null) return { outcome: refused('not-found') };
+                if (typeof text !== 'string')
+                  return {
+                    outcome: refused('invalid-request', {
+                      kind: 'argument',
+                      field: 'file',
+                      reason: htmlReasons[text.notice],
+                    }),
+                  };
+                destination = { name: basename(file), text };
+              }
+              const navigated = await browser.navigate(
+                context.owner,
+                tab,
+                destination,
+                context.signal,
+                incidents(context),
+              );
+              // A dispatched navigation keeps the tab even if its page has not settled.
+              if (navigated.status === 'dispatched') {
+                return {
+                  outcome: { status: 'verified', value: { ...tab, navigation: 'unverified' } },
+                };
+              }
+              if (navigated.status !== 'verified') return { outcome: navigated };
+              return { outcome: { status: 'verified', value: { ...tab, ...navigated.value } } };
+            },
+            undo: async () => {
+              await browser.closeTab(owner, tab);
+            },
+          },
         };
       },
     ),

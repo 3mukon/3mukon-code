@@ -14,12 +14,14 @@ import { FILE_DRAG_SCRIPT } from './file-drag';
 import {
   type BrowserPage,
   type EmbeddedEngine,
+  type HtmlDocument,
   type PageAction,
   type PageCapture,
   type PageEvents,
   type PageObservation,
   refused,
   type ScriptResult,
+  displayAddress,
   webAddress,
 } from './page';
 import { runPageScript } from './page-script';
@@ -45,8 +47,11 @@ export class ElectronEmbeddedEngine implements EmbeddedEngine {
   private readonly configured = new WeakSet<Session>();
   private readonly temporary = new Map<string, Session>();
 
-  async page(partition: string, events: PageEvents): Promise<BrowserPage> {
+  async page(partition: string, events: PageEvents, html?: HtmlDocument): Promise<BrowserPage> {
+    if (html && (partition.startsWith('persist:') || this.temporary.has(partition)))
+      throw new Error('Local HTML requires a fresh temporary partition.');
     const isolated = this.partition(partition);
+    if (html) serveHtml(isolated, html);
     const view = new WebContentsView({
       webPreferences: {
         session: isolated,
@@ -64,7 +69,7 @@ export class ElectronEmbeddedEngine implements EmbeddedEngine {
     });
     view.setBounds({ x: 0, y: 0, width: 1040, height: 760 });
     view.setVisible(false);
-    const page = new ElectronPage(view, events);
+    const page = new ElectronPage(view, events, html?.address);
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeout = new Promise<never>((_resolve, reject) => {
@@ -87,6 +92,10 @@ export class ElectronEmbeddedEngine implements EmbeddedEngine {
       ? this.partition(partition)
       : this.temporary.get(partition);
     if (!storage) return;
+    if (storage.protocol.isProtocolHandled('app-html')) {
+      storage.webRequest.onBeforeRequest(null);
+      storage.protocol.unhandle('app-html');
+    }
     await storage.closeAllConnections();
     await storage.clearStorageData();
     await storage.clearCache();
@@ -124,6 +133,99 @@ function allowedNavigation(url: string): boolean {
   return url === 'about:blank' || url === 'about:srcdoc' || webAddress(url) !== null;
 }
 
+// Only this partition knows the address. Reload reads the same bytes. Neither an
+// agent nor a page URL can select another file, start a server or reach the network.
+function limitHtmlRequests(storage: Session, address: string): void {
+  storage.webRequest.onBeforeRequest(({ url, resourceType }, answer) => {
+    const document =
+      resourceType === 'mainFrame' &&
+      (displayAddress(url, address) !== null || url === 'about:blank');
+    const embedded = ['image', 'font', 'media'].includes(resourceType) && url.startsWith('data:');
+    answer({ cancel: !document && !embedded });
+  });
+}
+
+function serveHtml(storage: Session, { address, text }: HtmlDocument): void {
+  storage.enableNetworkEmulation({ offline: true });
+  limitHtmlRequests(storage, address);
+  storage.protocol.handle('app-html', (request) => {
+    if (!displayAddress(request.url, address) || request.method !== 'GET') return Response.error();
+    return new Response(text, {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy':
+          "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'",
+        // Also covers DNS hints, which neither the policy nor the request filter
+        // sees. The document's own address lets it reload itself.
+        'Connection-Allowlist': '("app-html://local/*")',
+        'X-DNS-Prefetch-Control': 'off',
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+}
+
+// An opaque document has no access to the browser's Storage. Give prototypes
+// the usual key/value operations in this document alone. Reload starts empty.
+function prepareLocalDocument() {
+  Reflect.deleteProperty(globalThis, 'RTCPeerConnection');
+  Reflect.deleteProperty(globalThis, 'webkitRTCPeerConnection');
+  // Only a secure context has randomUUID, which prototypes often use to name
+  // items. A blob address ends in a random UUID.
+  Object.defineProperty(crypto, 'randomUUID', {
+    value: () => {
+      const address = URL.createObjectURL(new Blob());
+      URL.revokeObjectURL(address);
+      return address.slice(-36);
+    },
+    configurable: true,
+    writable: true,
+  });
+  // The connection allowlist fails an outside link before the main process can
+  // cancel it, which would leave an error page in place of the document. The
+  // page's own handlers have run by the time a click reaches the window.
+  addEventListener('click', (event) => {
+    const link = event
+      .composedPath()
+      .find((node) => node instanceof Element && node.matches('a,area')) as Element | undefined;
+    const href = link?.getAttribute('href') ?? link?.getAttribute('xlink:href');
+    const url = href ? URL.parse(href, document.baseURI)?.href : undefined;
+    if (url && !/^(app-html:\/\/local\/|javascript:)/.test(url)) event.preventDefault();
+  });
+  for (const name of ['localStorage', 'sessionStorage']) {
+    const entries = Object.create(Storage.prototype) as Record<string, string>;
+    const methods = {
+      get length() {
+        return Object.keys(entries).length;
+      },
+      key: (index: number) => Object.keys(entries)[index] ?? null,
+      getItem: (key: string) => (Object.hasOwn(entries, key) ? entries[key] : null),
+      setItem(key: string, value: unknown) {
+        // A key can also name an inherited accessor such as length or __proto__.
+        Object.defineProperty(entries, key, {
+          value: String(value),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      },
+      removeItem(key: string) {
+        Reflect.deleteProperty(entries, key);
+      },
+      clear() {
+        for (const key of Object.keys(entries)) Reflect.deleteProperty(entries, key);
+      },
+    };
+    Object.defineProperty(globalThis, name, {
+      value: new Proxy(entries, {
+        get: (target, key): unknown =>
+          Object.hasOwn(methods, key) ? Reflect.get(methods, key) : Reflect.get(target, key),
+        set: (target, key, value: unknown) => Reflect.set(target, key, String(value)),
+      }),
+    });
+  }
+}
+
 // Prompt is normally unsupported in Electron. Return Cancel from the start of each document,
 // keeping the engine's dialog ban as the containment boundary. These events are untrusted facts
 // about a dismissal and carry no page text or request for an app action.
@@ -156,6 +258,7 @@ class ElectronPage implements BrowserPage {
   constructor(
     private readonly view: WebContentsView,
     private readonly events: PageEvents,
+    private readonly htmlAddress?: string,
   ) {
     const c = view.webContents;
     this.contents = c;
@@ -163,14 +266,19 @@ class ElectronPage implements BrowserPage {
       c.once('destroyed', resolve);
     });
     c.setAudioMuted(true);
+    if (htmlAddress) c.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     c.setWindowOpenHandler(() => ({ action: 'deny' }));
     c.on('will-frame-navigate', (event) => {
-      if (!allowedNavigation(event.url)) {
+      if (
+        htmlAddress
+          ? !event.isMainFrame || !displayAddress(event.url, htmlAddress)
+          : !allowedNavigation(event.url)
+      ) {
         event.preventDefault();
       }
     });
     c.on('will-redirect', (event) => {
-      if (!allowedNavigation(event.url)) {
+      if (htmlAddress || !allowedNavigation(event.url)) {
         event.preventDefault();
       }
     });
@@ -198,7 +306,7 @@ class ElectronPage implements BrowserPage {
       this.publish();
     });
     c.on('did-navigate', () => {
-      if (this.bootstrapEntry && webAddress(c.getURL())) {
+      if (this.bootstrapEntry && displayAddress(c.getURL(), htmlAddress)) {
         this.bootstrapEntry = false;
         const history = c.navigationHistory;
         if (history.getActiveIndex() > 0 && history.getEntryAtIndex(0).url === 'about:blank') {
@@ -288,6 +396,15 @@ class ElectronPage implements BrowserPage {
   private async protectFrame(sessionId?: string): Promise<void> {
     const debug = this.contents.debugger;
     await debug.sendCommand('Page.enable', {}, sessionId);
+    if (this.htmlAddress) {
+      await debug.sendCommand(
+        'Page.addScriptToEvaluateOnNewDocument',
+        {
+          source: '(' + prepareLocalDocument.toString() + ')()',
+        },
+        sessionId,
+      );
+    }
     await debug.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true }, sessionId);
     await debug.sendCommand('Runtime.enable', {}, sessionId);
     await debug.sendCommand('Runtime.addBinding', { name: DISMISS_BINDING }, sessionId);
@@ -336,6 +453,14 @@ class ElectronPage implements BrowserPage {
       c.stop();
       return okay();
     }
+    // A script can still send the tab to an outside address, which fails.
+    // Reload then returns to the local document.
+    if (
+      command.kind === 'reload' &&
+      this.htmlAddress &&
+      !displayAddress(c.getURL(), this.htmlAddress)
+    )
+      command = { kind: 'navigate', url: this.htmlAddress };
     const stopped = AbortSignal.any([signal, AbortSignal.timeout(LOAD_MS)]);
     const stop = () => {
       if (!c.isDestroyed()) c.stop();
@@ -345,9 +470,11 @@ class ElectronPage implements BrowserPage {
     stopped.addEventListener('abort', stop, { once: true });
     try {
       if (command.kind === 'navigate') {
-        const url = webAddress(command.url);
+        const url = this.htmlAddress
+          ? displayAddress(command.url, this.htmlAddress)
+          : webAddress(command.url)?.href;
         if (!url) return refused('invalid-request');
-        await c.loadURL(url.href);
+        await c.loadURL(url);
       } else {
         const history = c.navigationHistory;
         if (
@@ -503,7 +630,9 @@ class ElectronPage implements BrowserPage {
 
   private loaded(): boolean {
     return (
-      !this.contents.isDestroyed() && !this.error && webAddress(this.contents.getURL()) !== null
+      !this.contents.isDestroyed() &&
+      !this.error &&
+      displayAddress(this.contents.getURL(), this.htmlAddress) !== null
     );
   }
 

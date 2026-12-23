@@ -4,7 +4,7 @@ import type { FileImage, FileLinkResult, OpenedFile, SaveResult } from '../share
 import { readContents, writeText } from './text-files';
 import { FileWatcher } from './watch';
 
-// The images a rendered Markdown file shows, by their extensions.
+// The images a rendered Markdown or HTML file shows, by their extensions.
 const imageTypes: Record<string, string | undefined> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -94,7 +94,23 @@ export class FileService {
     }
   }
 
-  // An image a rendered Markdown file shows (ADR-0018): one the editors may read, of a type the window
+  // Recheck both names after the broker has checked the destination. A symlink
+  // cannot turn another file type into HTML. This read never grants a path. Only
+  // the paths decide that a file is outside, whether or not it exists.
+  async browserHtml(
+    path: string,
+    checked: string,
+  ): Promise<string | { notice: 'outside' | 'binary' | 'too-large' } | null> {
+    if (!/\.html?$/i.test(path) || !/\.html?$/i.test(checked)) return null;
+    if (!this.allows(path) || !this.allows(checked)) return { notice: 'outside' };
+    if ((await this.presentationPath(path)) !== checked) return null;
+    const file = await readContents(checked);
+    if (file.kind === 'notice' && (file.notice === 'binary' || file.notice === 'too-large'))
+      return { notice: file.notice };
+    return file.kind === 'text' ? file.text : null;
+  }
+
+  // An image a rendered Markdown or HTML file shows: one the editors may read, of a type the window
   // draws, of at most 10 MB, as data; null for any other.
   async image(path: string): Promise<FileImage | null> {
     const mediaType = imageTypes[extname(path).toLowerCase()];

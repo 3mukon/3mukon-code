@@ -797,7 +797,7 @@ export class AutomationBroker {
           known,
           true,
         );
-      return owner.activity.settle(
+      const replay = owner.activity.settle(
         record.callId,
         known.outcome ??
           (known.phase === 'dispatched'
@@ -806,6 +806,7 @@ export class AutomationBroker {
         retained.value,
         known.family === 'panel' ? known.presentations : [],
       );
+      return previous.evictable ? { ...replay, replayed: true } : replay;
     }
     if (previous) owner.actions.delete(actionId);
     if (owner.actions.size >= 4096) {

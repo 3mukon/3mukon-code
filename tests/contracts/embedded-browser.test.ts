@@ -1,7 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { embeddedBrowser } from '../../src/app/main/browser-automation';
-import type { DialogKind, EmbeddedEngine, PageState } from '../../src/browser/main/page';
+import type {
+  DialogKind,
+  EmbeddedEngine,
+  HtmlDocument,
+  PageState,
+} from '../../src/browser/main/page';
 import type { BrowserTabRef } from '../../src/browser/shared/browser';
 import type { Outcome } from '../../src/sessions/shared/automation';
 import { AutomationBroker, type BrokerAccess } from '../../src/toolset/main/broker';
@@ -15,13 +20,23 @@ function fixture(dialogOnNavigation?: DialogKind, chrome?: Parameters<typeof emb
   const auth = new Map<string, string>();
   const cleared: string[] = [];
   const loads: string[] = [];
+  const documents: HtmlDocument[] = [];
+  const readHtml = vi.fn<NonNullable<Parameters<typeof embeddedBrowser>[4]>>(() =>
+    Promise.resolve(null),
+  );
   const scripts: string[] = [];
   const closed = vi.fn();
+  const clear = vi.fn((partition: string) => {
+    auth.delete(partition);
+    cleared.push(partition);
+    return Promise.resolve();
+  });
   const click = vi.fn((): Promise<Outcome<null>> =>
     Promise.resolve({ status: 'dispatched', evidence: 'not-verified' }),
   );
   const engine: EmbeddedEngine = {
-    page(partition, events) {
+    page(partition, events, html) {
+      if (html) documents.push(html);
       sessions.add(partition);
       const state: PageState = {
         address: null,
@@ -78,13 +93,9 @@ function fixture(dialogOnNavigation?: DialogKind, chrome?: Parameters<typeof emb
         },
       });
     },
-    clear(partition) {
-      auth.delete(partition);
-      cleared.push(partition);
-      return Promise.resolve();
-    },
+    clear,
   };
-  const { browser, tools } = embeddedBrowser(engine, () => broker, chrome);
+  const { browser, tools } = embeddedBrowser(engine, () => broker, chrome, undefined, readHtml);
   const broker = new AutomationBroker(tools);
   let serial = 0;
   const call = (
@@ -137,7 +148,10 @@ function fixture(dialogOnNavigation?: DialogKind, chrome?: Parameters<typeof emb
     browser,
     sessions,
     loads,
+    documents,
+    readHtml,
     scripts,
+    clear,
     cleared,
     closed,
     click,
@@ -150,6 +164,146 @@ function fixture(dialogOnNavigation?: DialogKind, chrome?: Parameters<typeof emb
     end,
   };
 }
+
+it('opens a local page in a dedicated owned tab and keeps the snapshot outside tool results', async () => {
+  const f = fixture();
+  try {
+    const access = await f.bind('a');
+    const other = await f.bind('b');
+    const file = process.cwd() + '/demo #1.HTM';
+    const text = '<button onclick="run()">Demo</button>';
+    const address = 'app-html://local/demo%20%231.HTM';
+    f.readHtml.mockResolvedValueOnce(text);
+    const { outcome } = await f.call(access, 'open', { file });
+    expect(outcome).toMatchObject({ status: 'verified', value: { address, title: 'Fixture' } });
+    expect(JSON.stringify(outcome)).not.toContain(text);
+    expect(f.readHtml).toHaveBeenCalledExactlyOnceWith(file, file);
+    expect(f.documents).toEqual([{ address, text }]);
+    expect(f.loads).toEqual([address]);
+    const target = refSchema.parse(outcome.status === 'verified' ? outcome.value : null);
+    expect(f.browser.pageForView('a', target)).not.toBeNull();
+    expect(f.browser.pageForView('b', target)).toBeNull();
+    expect((await f.call(other, 'snapshot', { target })).outcome).toMatchObject({
+      code: 'wrong-owner',
+    });
+    expect((await f.call(access, 'navigate', { target, url: targetUrl })).outcome).toMatchObject({
+      code: 'invalid-request',
+      detail: { kind: 'argument', field: 'target', reason: 'tab-holds-local-file' },
+    });
+    await f.observe(access, target);
+    await f.call(access, 'open', { url: targetUrl });
+    expect(f.sessions.size).toBe(2);
+    await f.call(access, 'close', { target });
+    expect(f.cleared).toEqual([[...f.sessions][0]]);
+    expect(f.browser.pageForView('a', target)).toBeNull();
+  } finally {
+    await f.end();
+  }
+});
+
+it('marks a repeated open and takes a new snapshot on deliberate reopens in the same turn', async () => {
+  const f = fixture();
+  try {
+    const access = await f.bind('a');
+    const file = process.cwd() + '/report.html';
+    const open = (actionId?: string) =>
+      f.broker.dispatch(access, 'browser_open', { file }, { actionId });
+    const original = await open();
+    expect(original.outcome).toMatchObject({ code: 'not-found' });
+    f.readHtml.mockResolvedValue('first');
+    expect(await open()).toMatchObject({ replayed: true, outcome: original.outcome });
+    const created = await open('created');
+    expect(created.outcome.status).toBe('verified');
+    const target = refSchema.parse(
+      created.outcome.status === 'verified' ? created.outcome.value : null,
+    );
+    f.readHtml.mockResolvedValue('edited');
+    expect(await open('created')).toMatchObject({ replayed: true, outcome: created.outcome });
+    expect((await open('edited')).outcome.status).toBe('verified');
+    await f.call(access, 'close', { target });
+    expect(await open('created')).toMatchObject({ replayed: true, outcome: created.outcome });
+    expect((await open('reopened')).outcome.status).toBe('verified');
+    expect(f.documents.map((doc) => doc.text)).toEqual(['first', 'edited', 'edited']);
+    expect(f.sessions.size).toBe(2);
+  } finally {
+    await f.end();
+  }
+});
+
+it('gives the next local document a cleared partition, never one that failed to clear', async () => {
+  const f = fixture();
+  try {
+    const access = await f.bind('a');
+    f.readHtml.mockResolvedValue('page');
+    const open = async () => {
+      const { outcome } = await f.call(access, 'open', { file: process.cwd() + '/page.html' });
+      return refSchema.parse(outcome.status === 'verified' ? outcome.value : null);
+    };
+    await f.call(access, 'close', { target: await open() });
+    const second = await open();
+    expect(f.sessions.size).toBe(1);
+    f.clear.mockRejectedValueOnce(new Error('Still in use.'));
+    await f.call(access, 'close', { target: second });
+    await open();
+    expect(f.sessions.size).toBe(2);
+  } finally {
+    await f.end();
+  }
+});
+
+it('refuses shared, ambiguous or out-of-scope HTML and releases refused reservations', async () => {
+  const f = fixture();
+  try {
+    const access = await f.bind('a');
+    const file = process.cwd() + '/demo.html';
+    for (const args of [
+      { file, sharing: 'app' },
+      { file, sharing: 'global' },
+      { file, url: targetUrl },
+      { file: 'relative.html' },
+      { file: file + '.txt' },
+      { url: 'file:///demo.html' },
+    ]) {
+      expect((await f.call(access, 'open', args)).outcome).toMatchObject({
+        code: 'invalid-request',
+        detail: {
+          kind: 'argument',
+          field: args.file ? 'file' : 'url',
+          reason: !args.file
+            ? 'not-web-address'
+            : args.sharing || args.url
+              ? 'file-requires-no-url-or-sharing'
+              : 'absolute-html-path-required',
+        },
+      });
+    }
+    expect((await f.call(access, 'open', { file: '/outside.html' })).outcome).toMatchObject({
+      code: 'sandbox-denied',
+    });
+    const read = await f.bind('b', 'read-only');
+    expect((await f.call(read, 'open', { file })).outcome).toMatchObject({
+      code: 'sandbox-denied',
+    });
+    expect(f.readHtml).not.toHaveBeenCalled();
+    expect((await f.call(access, 'open', { file })).outcome).toMatchObject({ code: 'not-found' });
+    for (const [notice, reason] of [
+      ['outside', 'html-outside-workspaces'],
+      ['binary', 'html-requires-utf8-text'],
+      ['too-large', 'html-too-large'],
+    ] as const) {
+      f.readHtml.mockResolvedValueOnce({ notice });
+      expect((await f.call(access, 'open', { file })).outcome).toMatchObject({
+        code: 'invalid-request',
+        detail: { kind: 'argument', field: 'file', reason },
+      });
+    }
+    expect(f.sessions.size).toBe(0);
+    expect(f.broker.snapshot('a').value.resources).toEqual([]);
+    expect(f.broker.snapshot('b').value.resources).toEqual([]);
+  } finally {
+    await f.end();
+  }
+});
 
 it('gives back the load error a page met in the app’s browser, whose tab the agent can still read', async () => {
   const f = fixture();

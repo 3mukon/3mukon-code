@@ -48,6 +48,7 @@ export const settingsSwitch = '--app-settings=';
 
 // The bridge's IPC channels: one per call the main process answers, and one per notification it sends.
 export const channels = {
+  previewShortcut: 'app:preview-shortcut',
   browser: {
     tabRef: 'browser:tab-ref',
     snapshot: 'browser:snapshot',

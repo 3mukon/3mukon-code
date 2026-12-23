@@ -58,8 +58,14 @@ function fixture() {
   let showing = true;
   const isShown = (owner: string, presentation: string) =>
     showing && owner === 'a' && (presentation === 'one' || presentation === 'two');
+  // As the app's browser does, it gives no page while the tab loads or after it failed.
+  let state = initial;
+  tabs.subscribe('a', tab, (next) => {
+    if (next) state = next;
+  });
   const backend = {
-    pageForView: (owner: string) => (owner === initial.owner ? page : null),
+    pageForView: (owner: string) =>
+      owner === initial.owner && !state.loading && !state.error ? page : null,
     subscribe: tabs.subscribe.bind(tabs),
   };
   const host = new BrowserViewHost(backend, isShown, () => undefined);

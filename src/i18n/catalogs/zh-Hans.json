@@ -623,9 +623,12 @@
       "more": "再显示 {{count}} 行（剩余 {{left}} 行）"
     },
     "rendered": {
+      "html": "HTML 静态预览",
+      "noScripts": "不运行脚本，不访问网络。",
       "failed": "这个 {{format}} 文件在第 {{line}} 行第 {{column}} 列无法解析。切换到原文修改。"
     },
     "formats": {
+      "html": "HTML",
       "markdown": "Markdown",
       "json": "JSON",
       "xml": "XML",

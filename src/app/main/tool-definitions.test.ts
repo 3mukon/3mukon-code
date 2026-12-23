@@ -17,6 +17,17 @@ function builtInTools() {
 }
 
 describe('the built-in tools’ definitions', () => {
+  it('advertises the same local HTML names through JSON Schema as the browser accepts', () => {
+    const open = builtInTools().find((tool) => tool.name === 'browser_open');
+    if (!open) throw new Error('Missing browser_open');
+    const fileSchema = z.toJSONSchema(open.inputSchema).properties?.file;
+    const { pattern } = z.object({ pattern: z.string() }).parse(fileSchema);
+    const advertised = new RegExp(pattern);
+    for (const file of ['/page.html', '/report.HTM', '/页面.Html', 'relative.htm', '/a.txt']) {
+      expect(advertised.test(file), file).toBe(open.inputSchema.safeParse({ file }).success);
+    }
+  });
+
   // A provider's tool search loads a tool's schema only once it has found the tool, so the schema
   // alone has to say what each parameter holds.
   it('describe every parameter they take', () => {

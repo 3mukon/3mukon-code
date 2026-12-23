@@ -136,6 +136,7 @@ void app
       },
       chrome,
       (owner, tab) => presentations.showsBrowserTab(owner, tab.id),
+      (path, checked) => files.browserHtml(path, checked),
     );
     let controlWindow: ForegroundControlWindow | undefined;
     const helper = nativeHelper({

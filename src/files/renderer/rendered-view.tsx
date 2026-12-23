@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Markdown } from '../../ui/renderer/markdown';
 import type { FilesBridge } from '../shared/files';
 import { DataTable } from './data-table';
 import { DataTree } from './data-tree';
 import { parseData, parseTable, parseXml, type FileFormat, type ParseFailure } from './formats';
+import { HtmlPreview } from './html-preview';
 
 // What the panel shows of a file: its rendered view, or its raw text in the editor.
 export type FileView = 'rendered' | 'raw';
 
 interface RenderedViewProps {
   bridge?: Pick<FilesBridge, 'image'>;
-  // The file's absolute path, which its Markdown's links and images go from.
+  // The file's absolute path, the base for relative links and images.
   path: string;
   format: FileFormat;
   // Set for a read-only preview, which has no raw view: whether the format was guessed from the
@@ -24,7 +25,7 @@ interface RenderedViewProps {
 }
 
 // A file rendered in its format (ADR-0018): Markdown as the activity's messages render, at a
-// document's size, its local images read as data and its links to files opened in panels; JSON, XML,
+// document's size, HTML as a sandboxed static document (ADR-0050), JSON, XML,
 // YAML and TOML as a folding tree; CSV and TSV as a table; SVG as the picture it draws, which runs
 // none of its scripts. A text that does not parse says where it fails; a preview shows the text as
 // it is instead, after where it fails only for a format the file's name gives. It loads nothing
@@ -39,16 +40,17 @@ export function RenderedView({
 }: RenderedViewProps) {
   const { t } = useTranslation();
   const folder = path.slice(0, path.lastIndexOf('/')) || '/';
+  const resolve = useCallback((href: string) => resolveFileLink(folder, href), [folder]);
   const parsed = useMemo(() => parse(format, text), [format, text]);
   const onLink = useMemo(
     () =>
       onOpenFile === undefined
         ? undefined
         : (href: string) => {
-            const target = resolveFileLink(folder, href);
+            const target = resolve(href);
             if (target !== null) onOpenFile(target);
           },
-    [folder, onOpenFile],
+    [resolve, onOpenFile],
   );
   const image = useMemo(
     () => (src: string, alt: string, linked: boolean) => (
@@ -64,6 +66,11 @@ export function RenderedView({
     ),
     [bridge, folder, onLink],
   );
+  if (parsed.kind === 'html') {
+    return (
+      <HtmlPreview text={text} image={preview ? undefined : bridge?.image} resolve={resolve} />
+    );
+  }
   if (parsed.kind === 'failed') {
     if (preview) {
       return (
@@ -120,6 +127,7 @@ export function RenderedView({
 
 type Rendering =
   | { kind: 'markdown' }
+  | { kind: 'html' }
   | { kind: 'tree'; root: Parameters<typeof DataTree>[0]['root'] }
   | { kind: 'table'; rows: string[][] }
   | { kind: 'svg' }
@@ -128,6 +136,8 @@ type Rendering =
 // What a text renders as in its format, or where it fails to parse.
 export function parse(format: FileFormat, text: string): Rendering {
   switch (format) {
+    case 'html':
+      return { kind: 'html' };
     case 'markdown':
       return { kind: 'markdown' };
     case 'csv':

@@ -12,6 +12,7 @@ import {
   type DialogKind,
   type EmbeddedEngine,
   type ExternalTab,
+  type HtmlDocument,
   type PageAction,
   type PageObservation,
   type PageState,
@@ -68,6 +69,7 @@ export interface BrowserResources {
 
 interface Tab {
   state: BrowserTabState;
+  local?: { partition: string; address: string; name: string };
   create(events: Parameters<EmbeddedEngine['page']>[1]): Promise<BrowserPage>;
   external?: true;
   unwatch?: () => void;
@@ -87,6 +89,9 @@ type ObservedPage = PageObservation &
 export class EmbeddedBrowser implements BrowserTabs {
   private readonly tabs = new Map<string, Tab>();
   private readonly isolated = new Map<string, string>();
+  // Electron keeps a Session for each name. Reuse only fully cleared local
+  // partitions, which always stay offline and never hold ordinary web pages.
+  private readonly availableHtml: string[] = [];
   private clearing: Promise<Outcome<null>> | undefined;
   private closed = false;
 
@@ -220,6 +225,7 @@ export class EmbeddedBrowser implements BrowserTabs {
       return this.setControl(tab, 'agent');
     }
     if (tab.external && command.kind !== 'take-control') return refused('invalid-request');
+    if (tab.local && command.kind === 'navigate') return refused('invalid-request');
     const taken = this.setControl(tab, 'user');
     if (taken.status !== 'verified' || command.kind === 'take-control') return taken;
     if (command.kind === 'stop-loading')
@@ -240,13 +246,35 @@ export class EmbeddedBrowser implements BrowserTabs {
   navigate(
     owner: string,
     ref: BrowserTabRef,
-    url: string,
+    destination: string | { name: string; text: string },
     signal: AbortSignal,
     dialog: (incident: BrowserIncident) => void,
   ): Promise<Outcome<NavigatedPage>> {
-    if (!webAddress(url)) return Promise.resolve(refused('invalid-request'));
     const tab = this.find(owner, ref);
     if (!tab) return Promise.resolve(refused('stale-target'));
+    if (tab.local)
+      return Promise.resolve(
+        refused('invalid-request', {
+          kind: 'argument',
+          field: 'target',
+          reason: 'tab-holds-local-file',
+        }),
+      );
+    let url: string;
+    if (typeof destination === 'string') {
+      if (!webAddress(destination)) return Promise.resolve(refused('invalid-request'));
+      url = destination;
+    } else {
+      // Only a fresh unshared tab may take a local document. Its partition is
+      // separate even from the session's other unshared tabs.
+      if (tab.state.sharing !== 'none' || tab.external || tab.page || tab.pending)
+        return Promise.resolve(refused('invalid-request'));
+      url = 'app-html://local/' + encodeURIComponent(destination.name);
+      const partition = this.availableHtml.pop() ?? 'html-' + randomUUID();
+      const html: HtmlDocument = { address: url, text: destination.text };
+      tab.local = { partition, address: url, name: destination.name };
+      tab.create = (events) => this.engine.page(partition, events, html);
+    }
     return this.agentRun(
       tab,
       signal,
@@ -487,12 +515,15 @@ export class EmbeddedBrowser implements BrowserTabs {
     const starting = tab.create({
       change: (state, change) => {
         if (!this.find(owner, ref)) return;
-        const previous = tab.state;
+        const { local, state: previous } = tab;
+        // Chromium calls an untitled page by its address, which a local document
+        // has only inside the app.
+        const title = local && state.title.startsWith('app-html:') ? local.name : state.title;
         tab.state = {
           ...previous,
           ...state,
-          title: state.title.slice(0, 256),
-          address: state.address === null ? null : displayAddress(state.address),
+          title: title.slice(0, 256),
+          address: state.address === null ? null : displayAddress(state.address, local?.address),
           documentGeneration: previous.documentGeneration + (change === 'document' ? 1 : 0),
           geometryGeneration: previous.geometryGeneration + (change === 'geometry' ? 1 : 0),
         };
@@ -553,6 +584,10 @@ export class EmbeddedBrowser implements BrowserTabs {
     if (tab.pendingPage) {
       const page = await tab.pendingPage.catch(() => undefined);
       await page?.close();
+    }
+    if (tab.local) {
+      await this.engine.clear(tab.local.partition);
+      this.availableHtml.push(tab.local.partition);
     }
   }
 }

@@ -416,7 +416,7 @@ export function PanelArea({
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(null);
       }}
       onDrop={onDrop}
-      className="relative h-full min-h-0 w-full"
+      className={`relative h-full min-h-0 w-full ${drop ? '[&_iframe]:pointer-events-none' : ''}`}
     >
       {inOpeningOrder(ordered).map((panel) => {
         const box = arrangement.panels.get(panel.id);

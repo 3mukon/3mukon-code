@@ -128,7 +128,11 @@ export class BrowserViewHost {
     clearTimeout(entry.captureTimer);
     const bounds = placement.bounds && windowBounds(window, placement.bounds);
     const current = () => this.bindings.get(id) === entry && entry.revision === revision;
-    if (!bounds || this.browser.pageForView(entry.owner, entry.tab) !== entry.page) {
+    // The browser gives no page while the tab loads or after it failed. The place below is then kept
+    // for the page to take once it has loaded.
+    const gone =
+      showable(entry.state) && this.browser.pageForView(entry.owner, entry.tab) !== entry.page;
+    if (!bounds || gone) {
       delete entry.wanted;
       entry.view?.hide();
       return verified(paper);

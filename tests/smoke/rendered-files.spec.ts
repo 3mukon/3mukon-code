@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type ElectronApplication, type Locator } from '@playwright/test';
 import { answerQuestion, dataFolder, launch, pickFolder } from './app';
 
 // A one-pixel PNG.
@@ -9,6 +9,230 @@ const PIXEL = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64',
 );
+
+// Types a shortcut with ⌘ while a static preview has the focus. Native input passes through
+// Electron's before-input-event, which Playwright's does not. This input goes on to the app's own
+// page even then, unlike a person's, so only the app taking the key shows that it would hear one.
+async function nativeKey(app: ElectronApplication, keyCode: string) {
+  const taken = await app.evaluate(({ BrowserWindow }, keyCode) => {
+    const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+    if (!contents?.focusedFrame?.url.startsWith('about:srcdoc')) throw Error('Preview lost focus');
+    const pressed = new Promise<boolean>((resolve) => {
+      contents.once('before-input-event', (event) => {
+        resolve(event.defaultPrevented);
+      });
+    });
+    for (const type of ['keyDown', 'keyUp'] as const)
+      contents.sendInputEvent({ type, keyCode, modifiers: ['meta'] });
+    return pressed;
+  }, keyCode);
+  expect(taken).toBe(true);
+}
+
+test('HTML renders as an isolated static document and follows the editor', async () => {
+  const data = dataFolder();
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'smoke-html-')));
+  const path = join(folder, 'report.HTM');
+  const font = readFileSync(
+    new URL(import.meta.resolve('katex/dist/fonts/KaTeX_Main-Regular.woff2')),
+    'base64',
+  );
+  writeFileSync(join(folder, 'dot.png'), PIXEL);
+  writeFileSync(
+    path,
+    [
+      '<!doctype html><html lang="zh" class="report"><head><style>',
+      `@font-face { font-family: Report; src: url(https://example.invalid/site.woff2), url(data:font/woff2;base64,${font}) }`,
+      'html.report:lang(zh) h1 { font-family: Report; color: rgb(21, 81, 45) }</style></head>',
+      '<body><h1>Report</h1><img src="dot.png" alt="dot">',
+      '<script>document.querySelector("h1").textContent = "ran"</script>',
+      '<img src="https://example.invalid/probe.png" onerror="document.body.remove()">',
+      '<link rel="stylesheet" href="https://example.invalid/style.css">',
+      '<a href="https://example.invalid/leave">Leave</a>',
+      '<meta http-equiv="refresh" content="0;url=https://example.invalid/refresh">',
+      '</body></html>',
+    ].join(''),
+  );
+  try {
+    const app = await launch(data.path, '--lang=en-US');
+    try {
+      const window = await app.firstWindow();
+      const requests: string[] = [];
+      await window.route('https://example.invalid/**', async (route) => {
+        requests.push(route.request().url());
+        await route.abort();
+      });
+      await pickFolder(app, folder);
+      await window.getByRole('button', { name: 'Add workspace' }).click();
+      await answerQuestion(window, 'Trust');
+      const workspace = window.getByRole('treeitem', { name: basename(folder), exact: true });
+      await workspace.focus();
+      await window.keyboard.press('ArrowRight');
+      await workspace.getByRole('treeitem', { name: basename(path), exact: true }).focus();
+      await window.keyboard.press('Enter');
+      const panel = window.getByRole('region', { name: basename(path) });
+      const preview = panel.frameLocator('iframe[aria-label="Static HTML preview"]');
+      const heading = preview.getByRole('heading');
+      await expect(heading).toHaveText('Report');
+      await expect(heading).toHaveCSS('color', 'rgb(21, 81, 45)');
+      expect(
+        await heading.evaluate(async () => {
+          await document.fonts.ready;
+          return [...document.fonts].map((face) => face.status);
+        }),
+      ).toEqual(['loaded']);
+      await expect(preview.getByAltText('dot')).toHaveAttribute('src', /^data:image\/png;base64,/);
+      expect(await heading.evaluate(() => 'bridge' in globalThis)).toBe(false);
+      await expect(preview.getByRole('link')).toHaveCount(0);
+      await expect(panel.locator('iframe')).toHaveAttribute('sandbox', '');
+      await window.emulateMedia({ colorScheme: 'dark' });
+      await expect(panel.locator('iframe')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+      await expect(heading).toHaveCSS('color', 'rgb(21, 81, 45)');
+      writeFileSync(
+        path,
+        '<h1>Malformed</h1><form><math><mtext></form><form><mglyph><style></math><link rel="dns-prefetch" href="//example.invalid">',
+      );
+      await expect(heading).toHaveText('Malformed');
+      await expect(preview.locator('link')).toHaveCount(0);
+      expect(requests).toEqual([]);
+      writeFileSync(path, '<h1>Changed</h1>');
+      await expect(heading).toHaveText('Changed');
+      await expect(panel.getByText(/Static HTML preview/)).toBeVisible();
+      await panel.getByRole('button', { name: 'Raw' }).click();
+      await window.keyboard.press('Meta+a');
+      await window.keyboard.insertText('<h1>Unsaved</h1>');
+      await panel.getByRole('button', { name: 'Rendered' }).click();
+      await expect(heading).toHaveText('Unsaved');
+      await panel.focus();
+      await window.keyboard.press('Meta+d');
+      await expect(panel).not.toHaveAttribute('aria-current', 'true');
+      // Move into the document before the click, as a pointer would. A Finder
+      // drag enters without this hover and should reach the surrounding pane.
+      await panel.locator('iframe').locator('..').hover({ timeout: 3000 });
+      await heading.click();
+      await expect(panel).toHaveAttribute('aria-current', 'true');
+      await nativeKey(app, 'S');
+      await expect.poll(() => readFileSync(path, 'utf8')).toBe('<h1>Unsaved</h1>');
+      await panel.getByRole('button', { name: 'Raw' }).click();
+      await expect(panel.locator('.cm-content')).toContainText('<h1>Unsaved</h1>');
+      await expect(panel.getByText('Unsaved changes')).toHaveCount(0);
+      // Enter the preview directly, with no previous drag over the app.
+      await panel.getByRole('button', { name: 'Rendered' }).click();
+      await expect(heading).toHaveText('Unsaved');
+      await window.mouse.move(5, 20);
+      const target = await panel.locator('iframe').boundingBox();
+      if (!target) throw Error('No preview frame');
+      const dropped = join(folder, 'drop.txt');
+      writeFileSync(dropped, 'Dropped on HTML');
+      const cdp = await window.context().newCDPSession(window);
+      try {
+        for (const type of ['dragEnter', 'dragOver', 'dragOver', 'drop'] as const) {
+          await cdp.send('Input.dispatchDragEvent', {
+            type,
+            x: target.x + target.width / 2,
+            y: target.y + target.height / 2,
+            data: { items: [], files: [dropped], dragOperationsMask: 1 },
+          });
+        }
+      } finally {
+        await cdp.detach();
+      }
+      await expect(window.getByRole('region', { name: 'drop.txt' })).toContainText(
+        'Dropped on HTML',
+      );
+    } finally {
+      // A failed assertion may leave the disposable document dirty.
+      await app.evaluate(({ dialog }) => {
+        dialog.showMessageBoxSync = () => 1;
+      });
+      await app.close();
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+    data.remove();
+  }
+});
+
+test('a static HTML document follows its own links, and drags of the pointer pass over it', async () => {
+  const data = dataFolder();
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'smoke-html-links-')));
+  writeFileSync(join(folder, 'notes.txt'), 'Notes');
+  writeFileSync(
+    join(folder, 'guide.html'),
+    '<a href="#end">Contents</a><p style="height: 3000px"></p><h1 id="end">End</h1>',
+  );
+  try {
+    const app = await launch(data.path, '--lang=en-US');
+    try {
+      const window = await app.firstWindow();
+      await pickFolder(app, folder);
+      await window.getByRole('button', { name: 'Add workspace' }).click();
+      await answerQuestion(window, 'Trust');
+      const workspace = window.getByRole('treeitem', { name: basename(folder), exact: true });
+      await workspace.focus();
+      await window.keyboard.press('ArrowRight');
+      const row = (name: string) => workspace.getByRole('treeitem', { name, exact: true });
+      await row('guide.html').focus();
+      await window.keyboard.press('Enter');
+      const main = window.getByRole('main');
+      const guide = main.getByRole('region', { name: 'guide.html' });
+      const preview = guide.frameLocator('iframe');
+      const end = preview.getByRole('heading', { name: 'End' });
+      const contents = preview.getByRole('link', { name: 'Contents' });
+      await expect(contents).toBeInViewport();
+      await expect(end).not.toBeInViewport();
+      // A press within a frame or two of the document's appearing can still reach the panel instead.
+      await expect(async () => {
+        await contents.click();
+        await expect(end).toBeInViewport({ timeout: 500 });
+      }).toPass();
+      // The link leaves the focus in the document, whose address now has a fragment. An app
+      // shortcut still splits its panel.
+      await nativeKey(app, 'D');
+      const divider = main.getByRole('separator', { name: 'Resize panels' });
+      await expect(divider).toHaveAttribute('aria-valuenow', '50');
+
+      // One step takes the pointer from the divider into the document, as a quick hand does, and
+      // the drag goes on there.
+      const centre = async (of: Locator) => {
+        const box = await of.boundingBox();
+        if (!box) throw Error('The element is not shown.');
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: box.width };
+      };
+      const line = await centre(divider);
+      const wide = await centre(guide);
+      await window.mouse.move(line.x, line.y);
+      await window.mouse.down();
+      await window.mouse.move(wide.x + wide.width / 4, line.y);
+      await window.mouse.up();
+      await expect.poll(async () => (await centre(guide)).width).toBeLessThan(wide.width - 40);
+      const narrow = await centre(guide);
+      // Let go over the document, the divider holds still.
+      await window.mouse.move(wide.x, line.y);
+      expect((await centre(guide)).width).toBe(narrow.width);
+
+      // Another panel's title and a tree row drop on the document's panel too.
+      const page = main.getByRole('region', { name: 'New session' });
+      const title = await centre(page.getByText('New session', { exact: true }));
+      await window.mouse.move(title.x, title.y);
+      await window.mouse.down();
+      await window.mouse.move(narrow.x, narrow.y);
+      await window.mouse.move(narrow.x + 1, narrow.y);
+      await window.mouse.up();
+      await expect
+        .poll(async () => (await centre(page)).x - (await centre(guide)).x)
+        .toBeLessThan(0);
+      await row('notes.txt').locator('> div').dragTo(guide);
+      await expect(main.getByRole('region', { name: 'notes.txt' })).toContainText('Notes');
+      await expect(guide).toHaveCount(0);
+    } finally {
+      await app.close();
+    }
+  } finally {
+    data.remove();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
 
 test('files of common formats open rendered, with a toggle to their raw text, and one that does not parse opens raw', async () => {
   const data = dataFolder();

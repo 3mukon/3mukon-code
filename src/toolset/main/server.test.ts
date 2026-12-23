@@ -86,6 +86,9 @@ describe('the toolset', () => {
     expect(client.getServerVersion()).toMatchObject({ name: TOOLSET_NAME, version: '1.2.3' });
     expect(client.getServerCapabilities()?.tools).toBeDefined();
     expect(client.getInstructions()).toContain("Prefer the app's own browser");
+    expect(client.getInstructions()).toContain('static reading or source editing');
+    expect(client.getInstructions()).toContain('browser_open with file');
+    expect(client.getInstructions()).toContain('returned id as tabId');
     expect(client.getInstructions()).toContain('once per operation');
     // Every provider shows the instructions whatever its tool search defers, so they name each group's
     // tools, which a search then finds by name.

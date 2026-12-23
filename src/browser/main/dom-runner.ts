@@ -111,7 +111,12 @@ export function inPage(request: Request) {
     ) {
       if (node.href.length > 4096 || !URL.canParse(node.href)) return null;
       const url = new URL(node.href);
-      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+      // A local document has no web address, though a link within it works.
+      if (url.protocol === 'app-html:') {
+        const [page, fragment] = node.href.split('#', 2);
+        if (fragment === undefined || page !== document.URL.split('#', 1)[0]) return null;
+      } else if (!['https:', 'http:'].includes(url.protocol)) return null;
+      if (url.username || url.password) return null;
       destination = url.href;
       role = 'link';
     } else return null;

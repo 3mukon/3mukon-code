@@ -57,6 +57,14 @@ function panel(
 const settle = () => act(() => Promise.resolve());
 
 describe('BrowserPanel', () => {
+  it('shows the local file name without the synthetic origin or a web lock', () => {
+    const { container } = panel(
+      tabState({ address: 'app-html://local/' + encodeURIComponent('原型 #1.HTM') }),
+    );
+    expect(screen.getByText('原型 #1.HTM')).toBeDefined();
+    expect(container.querySelector('.lucide-lock')).toBeNull();
+  });
+
   it('shows the page in its frame under its address, with Back, Forward and Reload as the tab allows', () => {
     const onCommand = vi.fn(() => Promise.resolve(true));
     const { container } = panel(tabState({}), { onCommand });

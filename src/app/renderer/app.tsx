@@ -36,6 +36,7 @@ import { PresentationEntry } from '../../panels/renderer/presentation-entry';
 import { usePanels } from '../../panels/renderer/use-panels';
 import type { PanelContent } from '../../panels/shared/panels';
 import type { UsedContent } from '../../panels/shared/presentation';
+import { browserPlace } from '../../sessions/shared/browser-address';
 import type {
   AutomationLiveState,
   GrantEndRecord,
@@ -758,7 +759,7 @@ export function App({ bridge }: { bridge: Bridge }) {
     if (content.kind === 'browser' && panel.presented !== undefined) {
       const { owner, presentationId } = panel.presented;
       const { ref, state } = shownTab(owner, content.tabId);
-      const place = placeOf(state?.address ?? null);
+      const place = browserPlace(state?.address ?? null);
       const title = state?.title === undefined || state.title === '' ? null : state.title;
       const shared =
         state === null || state === undefined
@@ -768,7 +769,7 @@ export function App({ bridge }: { bridge: Bridge }) {
       const session = sessionName(owner);
       return {
         title: title ?? place?.host ?? panel.presented.title,
-        ...(title !== null && place !== null
+        ...(title !== null && place !== null && title !== place.host
           ? { detail: place.host, detailTitle: place.full }
           : {}),
         ...(use.held
@@ -1227,17 +1228,6 @@ function applicationUse(
           target.generation === application.ref.generation,
       ) ?? false,
   };
-}
-
-// A page's address as a browser panel's header names it: its host, and its host and path.
-function placeOf(address: string | null): { host: string; full: string } | null {
-  if (address === null) return null;
-  try {
-    const url = new URL(address);
-    return { host: url.host, full: `${url.host}${url.pathname === '/' ? '' : url.pathname}` };
-  } catch {
-    return null;
-  }
 }
 
 // What the panel area shows of a target a session uses: a tab of the browser, or an application or one

@@ -41,6 +41,7 @@ const instructions = [
   "These are the 3mukon-code app's tools. Where your provider lists tools only after a tool search, search by the names below.",
   'Sessions: to have another agent do part of the work, on any provider and model, such as Claude, GPT, Gemini or Grok, start a child session with session_start; provider_list shows which provider offers a model, and the id to give. Use them rather than a subagent of your own when the work needs another provider’s model, or a session the user can see and steer. A child session starts none of its own. session_list lists the user’s sessions, message_send sends one a message, message_read reads your inbox, and session_end ends a child. Messages, and the app’s reports on your children, reach you by themselves, waking you when you are idle and resuming closed, unarchived recipients: to wait for a child, end your turn, and do not wait inside it, whether by sleeping, waiting on a timer or polling message_read or session_list.',
   'Panels: panel_present shows the user a result, a comparison, a decision or a handoff beside your session; panel_update, panel_arrange, panel_close and panel_list manage what you presented. Keep work in the background by default, and present only what the user needs to inspect, compare, decide on or take over.',
+  'Choose how to open local HTML for the task. For static reading or source editing, use panel_present with a file item and its absolute path. For interactive prototypes or charts that need JavaScript, use browser_open with file set to the absolute path of a self-contained HTML file. It runs offline. To open the file again in this turn after changes or a close, pass a new actionId. To show it, use panel_present with a browser item and the returned id as tabId. For a running web app use its HTTP or HTTPS url.',
   "Websites: use the browser tools, from browser_open, which opens a tab at the address you give, and browser_navigate, for its later pages, to browser_snapshot, browser_act, browser_screenshot, browser_evaluate and browser_close. Prefer the app's own browser. Respect the user's requested browser, and ask if it is unavailable. For a site in the user's Chrome, open a tab with sharing global and keep working in it: the browser tools reach only tabs they opened, never the user's own, so to work in a tab the user already has open, tell them so and ask before using the computer tools on it.",
   'Native macOS apps, and Chrome’s own pages, such as chrome://settings: use the computer tools, from computer_targets and computer_select to computer_windows, computer_observe, computer_act and computer_release, rather than AppleScript or other UI scripting from your shell, which may lack the macOS permissions the app’s helper has. They act in the user’s own apps, where clicks, drags and key presses need full access, which only the user can give. automation_capabilities says what browser use and computer use can do in this session: check it before telling the user that something in a browser or another app cannot be done.',
   "Shared sign-ins may be missing or expired, so do not assume a site is signed in: check that the page shows the user's account. When a page asks for a sign-in, never enter a password, code or other credential yourself: present the tab at once with panel_present, without asking first, then ask the user to sign in there and hand the tab back, and continue once they say they have. While the user has the tab, its tools refuse with target-paused.",
@@ -105,7 +106,7 @@ export async function startToolset({
         annotations: tool.annotations,
         inputSchema: {
           ...z.toJSONSchema(
-            tool.inputSchema.extend({
+            tool.inputSchema.safeExtend({
               actionId: z
                 .string()
                 .min(1)
@@ -395,6 +396,12 @@ export async function startToolset({
         }));
         const structured = {
           automation: result.automation,
+          ...(result.replayed && name === 'browser_open' && typeof input.file === 'string'
+            ? {
+                replay:
+                  'Earlier result only. The file was not reread and the tab may have closed. To open the current file, pass a new actionId.',
+              }
+            : {}),
           outcome: result.outcome,
           presentationNotices: result.presentationNotices,
           frames,

@@ -2,13 +2,16 @@ import { parse as parseToml, TomlError } from 'smol-toml';
 import { parseAllDocuments } from 'yaml';
 
 // The formats a file renders in (ADR-0018).
-export type FileFormat = 'markdown' | 'json' | 'xml' | 'yaml' | 'toml' | 'csv' | 'tsv' | 'svg';
+export type FileFormat =
+  'markdown' | 'html' | 'json' | 'xml' | 'yaml' | 'toml' | 'csv' | 'tsv' | 'svg';
 
 const byExtension: Record<string, FileFormat | undefined> = {
   md: 'markdown',
   markdown: 'markdown',
   mdown: 'markdown',
   mkd: 'markdown',
+  html: 'html',
+  htm: 'html',
   json: 'json',
   geojson: 'json',
   webmanifest: 'json',

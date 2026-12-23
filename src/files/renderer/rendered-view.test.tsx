@@ -34,6 +34,65 @@ describe('resolveFileLink', () => {
 });
 
 describe('RenderedView', () => {
+  it('bounds distinct image reads even if none of the images can be read', async () => {
+    const given = bridge();
+    given.image.mockResolvedValue(null);
+    const text = Array.from({ length: 70 }, (_, i) => `<img src="${String(i)}.png">`).join('');
+    render(<RenderedView bridge={given} path="/w/a.html" format="html" text={text} />);
+    await screen.findByLabelText('Static HTML preview');
+    expect(given.image).toHaveBeenCalledTimes(64);
+  });
+
+  it('stops fetching once an image exceeds the combined budget', async () => {
+    const given = bridge();
+    given.image.mockResolvedValueOnce({
+      mediaType: 'image/png',
+      data: 'A'.repeat(14 * 1024 * 1024),
+    });
+    render(
+      <RenderedView
+        bridge={given}
+        path="/w/a.html"
+        format="html"
+        text={'<img src="a.png"><img src="b.png"/>'}
+      />,
+    );
+    const frame = await screen.findByLabelText('Static HTML preview');
+    expect(frame.getAttribute('srcdoc')).not.toContain('data:image/png');
+    expect(given.image).toHaveBeenCalledExactlyOnceWith('/w/a.png');
+  });
+
+  it('resolves only relative HTML images and does not fetch them for a confirmed snapshot', async () => {
+    const given = bridge();
+    const props = {
+      bridge: given,
+      path: '/w/docs/notes.html',
+      format: 'html' as const,
+      text: '<p>Report</p><img src="../a.png"><img src="../a.png"><img src="/b.png"><img src="https://example.org/c.png">',
+    };
+    const { rerender } = render(<RenderedView {...props} preview={{ sniffed: false }} />);
+    const frame = await screen.findByLabelText('Static HTML preview');
+    expect(frame.getAttribute('srcdoc')).toContain('Report');
+    expect(frame.getAttribute('srcdoc')).not.toContain('a.png');
+    expect(given.image).not.toHaveBeenCalled();
+    await act(async () => {
+      rerender(<RenderedView {...props} />);
+      await Promise.resolve();
+    });
+    expect(given.image).toHaveBeenCalledExactlyOnceWith('/w/a.png');
+    expect(frame.getAttribute('srcdoc')).toContain('data:image/png;base64,iVBO');
+  });
+
+  it('keeps the links within an HTML document and removes every other address', async () => {
+    const text =
+      '<a href="#end" ping="https://example.org/p" target="_top">Contents</a><a href="b.html">B</a><a href="https://example.org/#end">C</a>';
+    render(<RenderedView path="/w/a.html" format="html" text={text} />);
+    const page = (await screen.findByLabelText('Static HTML preview')).getAttribute('srcdoc');
+    expect(page).toContain('<a href="#end">Contents</a><a>B</a><a>C</a>');
+    // Ahead of the file's own markup, in the mode the frame lays every document out in.
+    expect(page).toMatch(/^<!doctype html><base href="about:srcdoc"><meta http-equiv="Content-Sec/);
+  });
+
   it('renders Markdown as a document, opening linked files and showing the images beside it', async () => {
     const given = bridge();
     const onOpenFile = vi.fn();

@@ -4,6 +4,9 @@ import { formatOf, nodeOf, parseData, parseTable } from './formats';
 describe('formatOf', () => {
   it('knows a file’s format by its extension, whatever its case', () => {
     expect(formatOf('/w/README.md', '')).toEqual({ format: 'markdown', sniffed: false });
+    expect(formatOf('/w/report.HTML', '')).toEqual({ format: 'html', sniffed: false });
+    expect(formatOf('/w/demo.Htm', '')?.format).toBe('html');
+    expect(formatOf('/w/snippet.txt', '<p>Hello</p>')).toBeNull();
     expect(formatOf('/w/data.JSON', '')).toEqual({ format: 'json', sniffed: false });
     expect(formatOf('/w/a.yml', '')?.format).toBe('yaml');
     expect(formatOf('/w/Cargo.toml', '')?.format).toBe('toml');

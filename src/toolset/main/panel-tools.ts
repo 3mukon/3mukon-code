@@ -89,7 +89,7 @@ export function panelTools(
     .min(1)
     .max(p.items)
     .describe(
-      `What the presentation’s panels show, one panel each, in order, at most ${String(p.items)}, each shown once: a file by its absolute path; a result you make here, as Markdown, an image in base64 with its size in pixels, or a table of named columns and rows; an artifactId from an earlier result; or a browser tab or computer target by its handle.`,
+      `Show up to ${String(p.items)} items in order, each once in its own panel. Use an absolute file path, a result (Markdown, a base64 image with its size in pixels, or a table of named columns and rows), an earlier artifactId, or a browser tab or computer target by its handle. For HTML use kind file for a static preview and editing. For JavaScript use browser_open with file first, then kind browser with its id as tabId.`,
     );
   function tool(
     name: keyof typeof EFFECTS,

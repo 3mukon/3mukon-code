@@ -14,6 +14,7 @@ import type {
   TargetSummary,
 } from '../shared/automation';
 import { loadErrors } from '../shared/automation';
+import { browserPlace } from '../shared/browser-address';
 import type { TFunction } from 'i18next';
 import type { ToolStatus } from '../shared/events';
 
@@ -40,15 +41,9 @@ export function pageTitle(summary: TargetSummary): string | null {
 }
 
 function placeOf(address: string, withPath: boolean): string | null {
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
-    return null;
-  }
-  if (!withPath) return url.host;
-  const path = url.pathname === '/' ? '' : url.pathname.replace(/\/$/, '');
-  return `${url.host}${path}`;
+  const place = browserPlace(address);
+  if (!place) return null;
+  return withPath ? place.full.replace(/\/$/, '') : place.host;
 }
 
 // How a page is shared, as its tag names it: with no sign-ins, with the app's own, or in Chrome with

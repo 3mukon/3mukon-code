@@ -39,6 +39,35 @@ afterEach(() => {
 const outside = { kind: 'notice', notice: 'outside' };
 
 describe('FileService', () => {
+  it('reads only a checked, permitted HTML destination for a browser tab, granting nothing', async () => {
+    const page = join(workspace, 'test.HTM');
+    const other = join(elsewhere, 'other.html');
+    const link = join(workspace, 'link.html');
+    const script = join(workspace, 'src', 'a.ts');
+    writeFileSync(page, '<h1>OK</h1>');
+    writeFileSync(other, 'Outside');
+    symlinkSync(page, link);
+    expect(await files.browserHtml(link, page)).toBe('<h1>OK</h1>');
+    // The answer does not tell whether the outside file exists.
+    for (const path of [other, join(elsewhere, 'missing.html')])
+      expect(await files.browserHtml(path, path)).toEqual({ notice: 'outside' });
+    const missing = join(workspace, 'missing.html');
+    expect(await files.browserHtml(missing, missing)).toBeNull();
+    unlinkSync(link);
+    symlinkSync(other, link);
+    expect(await files.browserHtml(link, page)).toBeNull();
+    expect(await files.browserHtml(link, other)).toEqual({ notice: 'outside' });
+    unlinkSync(link);
+    symlinkSync(script, link);
+    expect(await files.browserHtml(link, script)).toBeNull();
+    writeFileSync(page, 'invalid\0');
+    expect(await files.browserHtml(page, page)).toEqual({ notice: 'binary' });
+    truncateSync(page, 5 * 1024 * 1024 + 1);
+    expect(await files.browserHtml(page, page)).toEqual({ notice: 'too-large' });
+    folders = [];
+    expect(await files.presentationPath(page)).toBeNull();
+  });
+
   it('limits a confirmed read to one snapshot and never grants the editor or presentation host access', async () => {
     const path = join(elsewhere, 'photo.PNG');
     writeFileSync(path, 'image');

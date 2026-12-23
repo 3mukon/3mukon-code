@@ -630,9 +630,12 @@
       "more": "Show {{count}} more rows ({{left}} left)"
     },
     "rendered": {
+      "html": "Static HTML preview",
+      "noScripts": "Scripts and network access are disabled.",
       "failed": "This {{format}} doesn’t parse at line {{line}}, column {{column}}. Switch to Raw to fix it."
     },
     "formats": {
+      "html": "HTML",
       "markdown": "Markdown",
       "json": "JSON",
       "xml": "XML",

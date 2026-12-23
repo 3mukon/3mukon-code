@@ -72,8 +72,13 @@ export interface ExternalTab {
   page(events: PageEvents): Promise<BrowserPage>;
   onEnd(listener: () => void): () => void;
 }
+// The browser receives one snapshot and an internal address, never a filesystem path.
+export interface HtmlDocument {
+  address: string;
+  text: string;
+}
 export interface EmbeddedEngine {
-  page(partition: string, events: PageEvents): Promise<BrowserPage>;
+  page(partition: string, events: PageEvents, html?: HtmlDocument): Promise<BrowserPage>;
   clear(partition: string): Promise<void>;
 }
 
@@ -93,7 +98,8 @@ export function webAddress(raw: string): URL | null {
   return null;
 }
 
-export function displayAddress(raw: string): string | null {
+export function displayAddress(raw: string, htmlAddress?: string): string | null {
+  if (htmlAddress) return raw.split(/[?#]/, 1)[0] === htmlAddress ? htmlAddress : null;
   const url = webAddress(raw);
   return url ? (url.origin + url.pathname).slice(0, 2048) : null;
 }

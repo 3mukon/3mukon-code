@@ -290,6 +290,44 @@ test('a session opens file links from its folder and reuses the editor with its 
   }, '--lang=en-US');
 });
 
+test('HTML links focus the right preview and an outside snapshot cannot fetch an image', async () => {
+  await withApp(async (app) => {
+    const data = realpathSync(await app.evaluate(({ app }) => app.getPath('userData')));
+    const workspace = join(data, 'site');
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, 'one.html'), '<h1>First</h1>');
+    writeFileSync(join(data, 'two.htm'), '<h1>Second</h1><img src="site/dot.png">');
+    writeFileSync(join(workspace, 'dot.png'), 'placeholder');
+    const window = await showReply(app, '[One](one.html) [Two](../two.htm)', workspace);
+    await pickFolder(app, workspace);
+    await window.getByRole('button', { name: 'Add workspace' }).click();
+    await answerQuestion(window, 'Trust');
+    const activity = window.getByRole('region', { name: 'Activity' });
+    await activity.getByRole('link', { name: 'One' }).click();
+    const first = window.getByRole('region', { name: 'one.html' });
+    await expect(first.getByRole('button', { name: 'Raw' })).toBeVisible();
+    await activity.getByRole('link', { name: 'Two' }).click();
+    await answerQuestion(window, 'Preview Once');
+    const second = window.getByRole('region', { name: 'two.htm' });
+    await expect(second.getByRole('button', { name: 'Raw' })).toHaveCount(0);
+    const frame = second.frameLocator('iframe');
+    await expect(frame.locator('img')).not.toHaveAttribute('src', /.+/);
+    await first.locator('iframe').locator('..').hover({ timeout: 3000 });
+    await first.frameLocator('iframe').getByText('First').click();
+    await expect(first).toHaveAttribute('aria-current', 'true');
+    await second.locator('iframe').locator('..').hover({ timeout: 3000 });
+    await frame.getByText('Second').click();
+    await expect(second).toHaveAttribute('aria-current', 'true');
+    await app.evaluate(({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+      for (const type of ['keyDown', 'keyUp'] as const)
+        contents?.sendInputEvent({ type, keyCode: 'W', modifiers: ['meta'] });
+    });
+    await expect(second).toHaveCount(0);
+    await expect(first).toBeVisible();
+  }, '--lang=en-US');
+});
+
 test('a linked screenshot can be previewed once and enlarged without granting outside access', async () => {
   await withApp(async (app) => {
     const data = realpathSync(await app.evaluate(({ app }) => app.getPath('userData')));

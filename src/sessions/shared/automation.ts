@@ -66,7 +66,15 @@ export type LoadError = (typeof loadErrors)[number];
 // Why a tool's own check refused an argument's value, as the tool's schema names it on its issue
 // (`params.reason`), which the broker gives back with the argument's name so that the agent can tell
 // its next step from the refusal.
-export const argumentReasons = ['not-web-address'] as const;
+export const argumentReasons = [
+  'not-web-address',
+  'absolute-html-path-required',
+  'file-requires-no-url-or-sharing',
+  'html-outside-workspaces',
+  'html-requires-utf8-text',
+  'html-too-large',
+  'tab-holds-local-file',
+] as const;
 export type ArgumentReason = (typeof argumentReasons)[number];
 export type RefusalDetail =
   | {
@@ -341,6 +349,7 @@ export interface PresentationNotice {
   presentation: PresentationSummary;
 }
 export interface ToolsetResult {
+  replayed?: true;
   automation: AutomationCallReceipt;
   outcome: Outcome;
   frames: readonly Frame[];

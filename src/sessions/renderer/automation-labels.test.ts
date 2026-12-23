@@ -41,6 +41,12 @@ function call(fields: Partial<UseCall>): UseCall {
 }
 
 describe('targetName', () => {
+  it('names a local browser tab by its decoded file name', () => {
+    const local = { ...tab, address: 'app-html://local/' + encodeURIComponent('原型 #1.htm') };
+    expect(targetName(local)).toBe('原型 #1.htm');
+    expect(targetName(local, true)).toBe('原型 #1.htm');
+  });
+
   it('names a page by its host, or its host and path, and anything else by its name', () => {
     expect(targetName(tab)).toBe('example.com');
     expect(targetName(tab, true)).toBe('example.com/pricing');

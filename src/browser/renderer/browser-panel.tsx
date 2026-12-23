@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import { browserPlace } from '../../sessions/shared/browser-address';
 import { ageOf, useNow } from '../../ui/renderer/age';
 import { Button } from '../../ui/renderer/button';
 import { ChevronLeft, ChevronRight, Lock, Pointer, RotateCw, X } from '../../ui/renderer/icons';
@@ -83,7 +84,7 @@ export function BrowserPanel({
       </div>
     );
   }
-  const place = placeOf(state.address);
+  const place = browserPlace(state.address);
   const external = state.browser !== 'embedded';
   const userHas = state.control === 'user';
   const chip = userHas ? 'user' : use.waiting ? 'waiting' : use.acting ? 'acting' : null;
@@ -146,7 +147,9 @@ export function BrowserPanel({
         {!external && (
           <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden rounded-md border border-dashed border-line px-2 py-0.5 font-mono text-[12px] whitespace-nowrap text-muted">
             {place?.secure === true && <Lock className="size-3 shrink-0" />}
-            <span className="min-w-0 truncate">{place?.full ?? t('browser.panel.blank')}</span>
+            <span className="min-w-0 truncate">
+              {place?.full ?? state.address ?? t('browser.panel.blank')}
+            </span>
           </span>
         )}
         <span role="status" className="shrink-0 text-[11px] text-del empty:hidden">
@@ -251,19 +254,6 @@ export function BrowserPanel({
 function ageWords(milliseconds: number, t: TFunction): string {
   const { unit, count } = ageOf(milliseconds);
   return t(`browser.panel.age.${unit}`, { count });
-}
-
-// An address as the panel shows it: its host, its host and path, and whether its connection is
-// secure.
-function placeOf(address: string | null): { host: string; full: string; secure: boolean } | null {
-  if (address === null) return null;
-  try {
-    const url = new URL(address);
-    const path = url.pathname === '/' ? '' : url.pathname;
-    return { host: url.host, full: `${url.host}${path}`, secure: url.protocol === 'https:' };
-  } catch {
-    return { host: address, full: address, secure: false };
-  }
 }
 
 // The window's paper in the page's place, with what it says in the middle.

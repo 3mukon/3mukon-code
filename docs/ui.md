@@ -42,6 +42,8 @@ Each panel is a pane with a header, which can lie in the title bar, holding its 
 - **Arranging**: a panel's title drags it beside another or swaps the two; the dividers between panels drag, or take focus and move with the arrow keys. The app's own drags use the pointer's own events, never a drag of the system's (L-0003).
 - **Presented panels**: an agent can present files, results, pages and app windows. They open beside its session's panel, or in place of its earlier presentation where the area has no room, without the focus and dimmed, and VoiceOver announces them. Those that arrive during a drag wait for the drop. The session's activity keeps Show for each presentation, and the agent is told when the user closes one.
 - **Closing**: a panel with unsaved changes asks first, and so does a terminal while a program other than the shell runs in it.
+- HTML files open in a static preview labelled with the script and network restrictions. Links to sections scroll within the document. In an editor, Raw shows the source and Rendered shows the current text, including unsaved edits. Clicking inside a preview focuses its panel for shortcuts.
+- For a prototype or chart that needs JavaScript, an agent can open a separate offline browser tab and present it with its current state (ADR-0050). Reload starts the saved snapshot again and clears its temporary storage. Opening the file again in a new tab picks up changes on disk.
 
 ## Agents' browser and computer use
 
