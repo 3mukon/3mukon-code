@@ -71,6 +71,46 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
+it('points file preview requests to panel_present before and after tool search', async () => {
+  // A provider may show only the beginning of the server instructions before a search.
+  const instructions = client.getInstructions() ?? '';
+  const intro = instructions.slice(0, 240);
+  const { tools } = await client.listTools();
+  const present = tools.find((tool) => tool.name === 'panel_present');
+  const first = present?.description?.split('.')[0] ?? '';
+  for (const text of [intro, first]) {
+    expect(text).toMatch(/open or preview a local file/i);
+    expect(text).toContain('SVG');
+  }
+  expect(intro).toMatch(/local file.*panel_present/);
+  expect(instructions).toContain('macOS open or Quick Look (qlmanage) only');
+  expect(instructions).toContain('read-only preview');
+  const items = present?.inputSchema.properties?.items;
+  expect(items).toHaveProperty('description', expect.stringContaining('absolute path'));
+});
+
+it('presents a saved SVG by path only when the editor can open it', async () => {
+  const preview = (path: string) =>
+    invokeTool({
+      name: 'panel_present',
+      arguments: {
+        reuseKey: 'drawing',
+        version: 0,
+        title: 'Drawing',
+        items: [{ kind: 'file', path }],
+      },
+    });
+  expect((await preview('/outside/drawing.svg')).structuredContent?.outcome).toMatchObject({
+    status: 'refused',
+    code: 'sandbox-denied',
+  });
+  const path = '/allowed/drawing.svg';
+  expect((await preview(path)).structuredContent?.outcome).toMatchObject({
+    status: 'verified',
+    value: { items: [{ content: { kind: 'file', path } }] },
+  });
+});
+
 it('discovers all five panel tools, waits for the window, and retires a notice only on its native receipt', async () => {
   expect((await client.listTools()).tools.map((t) => t.name)).toEqual([
     'automation_capabilities',

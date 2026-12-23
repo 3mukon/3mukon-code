@@ -141,7 +141,7 @@ export function computerAutomation(
     tools: [
       tool(
         'computer_targets',
-        'List the running native macOS apps you can work in, such as Finder, System Settings or Chrome for its own settings pages, as a bounded inventory: give an application’s discovery ID to computer_select.',
+        'Find running native macOS apps such as Finder, System Settings or Chrome for its own settings pages. Pass a discovery ID to computer_select, then use computer_windows. This bounded list excludes 3mukon-code itself. For an in-app file preview use panel_present directly.',
         z.strictObject({}),
         () => metadata,
         async (_args, { owner, signal }) => ({ outcome: await computer.discover(owner, signal) }),
@@ -162,7 +162,7 @@ export function computerAutomation(
       ),
       tool(
         'computer_windows',
-        'List standard windows of this application under its background operation grant. Returns session-owned window targets.',
+        'List standard windows of a running application under its background operation grant. To preview a window beside the session, call panel_present with kind computer and the window’s target.id as targetId. Use the full target for computer_observe.',
         z.strictObject({ application }),
         (args) => observe(args.application),
         async (args, context) => ({

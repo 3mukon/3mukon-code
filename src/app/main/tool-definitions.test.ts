@@ -17,6 +17,41 @@ function builtInTools() {
 }
 
 describe('the built-in tools’ definitions', () => {
+  it('connects opening a resource to showing it with the right panel item', () => {
+    const tools = builtInTools();
+    const description = (name: string) => tools.find((tool) => tool.name === name)?.description;
+    expect(description('browser_open')).toMatch(/localhost.*interactive local HTML.*background/);
+    expect(description('browser_open')).toContain('panel_present with kind browser');
+    expect(description('browser_open')).toContain('id as tabId');
+    expect(description('browser_navigate')).toContain('existing web tab');
+    expect(description('computer_windows')).toContain('panel_present with kind computer');
+    expect(description('computer_windows')).toContain('target.id as targetId');
+
+    const present = tools.find((tool) => tool.name === 'panel_present');
+    if (!present) throw new Error('Missing panel_present');
+    const items = z.toJSONSchema(present.inputSchema).properties?.items;
+    const help = z.object({ description: z.string() }).parse(items).description;
+    for (const [kind, field] of [
+      ['file', 'path'],
+      ['browser', 'tabId'],
+      ['computer', 'targetId'],
+      ['artifact', 'artifactId'],
+    ] as const) {
+      expect(help).toContain(`kind ${kind}`);
+      expect(help).toContain(field);
+      const value = kind === 'file' ? '/workspace/chart.svg' : 'handle';
+      expect(
+        present.inputSchema.safeParse({
+          title: 'Preview',
+          reuseKey: 'preview',
+          version: 0,
+          items: [{ kind, [field]: value }],
+        }).success,
+        kind,
+      ).toBe(true);
+    }
+  });
+
   it('advertises the same local HTML names through JSON Schema as the browser accepts', () => {
     const open = builtInTools().find((tool) => tool.name === 'browser_open');
     if (!open) throw new Error('Missing browser_open');

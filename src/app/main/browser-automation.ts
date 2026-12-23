@@ -172,7 +172,7 @@ export function browserTools(
   return [
     define(
       'browser_open',
-      "Open a background browser tab for a website or an interactive local HTML file. For a static document use panel_present with a file item. For a self-contained prototype or chart that needs JavaScript, pass file and present the resulting browser tab when needed. A URL opens as browser_navigate would, approval included. A page that did not settle returns navigation unverified. Prefer the app's own browser with sharing none for isolated work or app for the shared profile's sign-ins. Global uses the connected Chrome profile. Each shared tab has its own operation grant. When a page asks for sign-in, never enter credentials yourself. Present the tab at once with panel_present and ask the user to sign in and hand it back.",
+      "Open a website, localhost app or interactive local HTML file in a background browser tab. To show it to the user, call panel_present with kind browser and the returned id as tabId. For static HTML or other local files use panel_present with kind file. Pass url to navigate immediately with the same approvals as browser_navigate. Check loadError and use browser_snapshot if navigation is unverified. Prefer the app's own browser with sharing none for isolated work or app for shared sign-ins. Global uses the connected Chrome profile. Each shared tab needs its own operation grant. Verify the user's account on the page. If sign-in is needed, never enter credentials yourself. Present the tab at once with panel_present and ask the user to sign in and hand it back.",
       z
         .strictObject({
           sharing: z
@@ -184,7 +184,7 @@ export function browserTools(
           url: url
             .optional()
             .describe(
-              `An HTTP or HTTPS address. Omit both url and file for a blank tab. ${ownPages}`,
+              `An HTTP or HTTPS address, including a local development server. Use file for a self-contained interactive HTML document. Omit both url and file for a blank tab. ${ownPages}`,
             ),
           file: z
             .string()
@@ -290,7 +290,7 @@ export function browserTools(
     ),
     define(
       'browser_navigate',
-      'Open an HTTP or HTTPS address without showing a panel. Gives back where the page ended up after any redirection, with its title, or the loadError that kept it from loading. Dispatched means it did not settle in time: check it with browser_snapshot.',
+      'Navigate an existing web tab to an HTTP or HTTPS address. Its open panel follows the tab. Use browser_open for a new tab and panel_present to show a background tab. Returns the final address and title after redirects or a loadError. Check a dispatched navigation with browser_snapshot.',
       z.strictObject({ target, url }),
       ({ target, url }, owner) => ({
         ...tabPlan(target, 'navigate', inPanel(owner, target)),

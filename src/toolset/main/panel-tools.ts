@@ -89,7 +89,7 @@ export function panelTools(
     .min(1)
     .max(p.items)
     .describe(
-      `Show up to ${String(p.items)} items in order, each once in its own panel. Use an absolute file path, a result (Markdown, a base64 image with its size in pixels, or a table of named columns and rows), an earlier artifactId, or a browser tab or computer target by its handle. For HTML use kind file for a static preview and editing. For JavaScript use browser_open with file first, then kind browser with its id as tabId.`,
+      `Show up to ${String(p.items)} items in order, one panel each. Use kind file with the absolute path for saved files, including SVG and static HTML. Use kind browser with the id from browser_open as tabId for a web page or interactive HTML. Use kind computer with the window’s target.id from computer_windows as targetId. Use kind artifact for inline Markdown, a base64 image with pixel dimensions, a table of named columns and rows, or an earlier artifactId.`,
     );
   function tool(
     name: keyof typeof EFFECTS,
@@ -173,7 +173,7 @@ export function panelTools(
     ),
     tool(
       'panel_present',
-      'Show the user something beside your session’s panel, without taking the keyboard focus: a result worth reading, a comparison of a few items side by side, a decision for the user to make, or a handoff. Do not present routine observations or intermediate steps; your session’s activity records your work. Presenting again with the same reuseKey replaces the presentation in place, at the version you last saw. A present opens all of its panels, also ones the user closed: when the user has closed a presentation, do not present it again without a good reason, such as the user asking for it. A refusal gives the presentation’s current state to try again from.',
+      'Open or preview a local file (SVG, images, Markdown, JSON, CSV, code or static HTML) in the 3mukon-code file panel, or show a browser tab, window preview or result beside this session. Show saved files, including new ones, here unless the user requests an external viewer. File panels display UTF-8 text and PNG, JPEG, GIF, WebP, AVIF and BMP images. For folders or unsupported formats such as PDF, explain the limit and offer a suitable viewer. Compare items side by side or hand work over without taking keyboard focus. Keep intermediate work in the background. Use the same reuseKey and latest version to replace a presentation. This reopens all its panels. If the user closed a panel, reopen it only for good reason, such as a new request. A refusal gives the current state when available.',
       present,
       (args) => ({ kind: 'present', ...present.parse(args) }),
     ),

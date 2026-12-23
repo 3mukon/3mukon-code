@@ -90,8 +90,9 @@ describe('the toolset', () => {
     expect(client.getInstructions()).toContain('browser_open with file');
     expect(client.getInstructions()).toContain('returned id as tabId');
     expect(client.getInstructions()).toContain('once per operation');
-    // Every provider shows the instructions whatever its tool search defers, so they name each group's
-    // tools, which a search then finds by name.
+    // A provider may only pass on a short first line before tool search.
+    const intro = client.getInstructions()?.split('\n')[0] ?? '';
+    expect(intro.length).toBeLessThanOrEqual(240);
     for (const name of [
       'session_start',
       'provider_list',
@@ -99,8 +100,16 @@ describe('the toolset', () => {
       'browser_open',
       'computer_targets',
     ]) {
-      expect(client.getInstructions()).toContain(name);
+      expect(intro).toContain(name);
     }
+    expect(intro).toContain('default to panel_present');
+    expect(intro).toContain('browser_open then panel_present');
+    expect(client.getInstructions()).toContain('browser_open starts in the background');
+    expect(client.getInstructions()).toContain('already have the tab, present it directly');
+    expect(client.getInstructions()).toContain('target.id as targetId');
+    expect(client.getInstructions()).toContain('artifact items');
+    expect(client.getInstructions()).toContain('ask before switching');
+    expect(client.getInstructions()).toContain('present the tab at once with panel_present');
     expect(client.getInstructions()).toContain('rather than a subagent of your own');
     // A browser's own pages and other apps go to the computer tools, not to the shell's scripting,
     // and an agent checks what they can do before it gives up; a site in Chrome stays in a tab of the
