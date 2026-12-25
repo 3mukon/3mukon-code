@@ -100,7 +100,7 @@ interface SessionPageProps {
   renderToolExtra?: RenderToolExtra;
   // Shows, in place of a tool call's own entry, what the app knows it did, such as a browser's action.
   renderToolCall?: RenderToolCall;
-  // Lines above the composer's divider, such as what the session's tools use, with Show and Stop.
+  // Lines above the composer's divider, such as the session's browser tabs with Show and Close.
   aboveComposer?: ReactNode;
   // What waits on the user apart from the provider's own requests, such as the approval the app asks
   // for an operation of its tools, at the activity's end.
@@ -180,6 +180,8 @@ export function SessionPage({
   const [resumeFailed, setResumeFailed] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const activity = useRef<HTMLDivElement>(null);
+  const sessionBody = useRef<HTMLDivElement>(null);
+  const draftField = useRef<HTMLTextAreaElement>(null);
   // Whether the activity keeps its end in view as it grows; scrolling up stops that.
   const following = useRef(true);
 
@@ -332,6 +334,25 @@ export function SessionPage({
       observer.disconnect();
     };
   }, []);
+
+  // A focused draft may shrink or move below a short split without another focus event.
+  // Keep its last line in sight when typing at the end, without changing a selection.
+  // Adding a thumbnail or a notice can move a one-line field without changing its size.
+  useLayoutEffect(() => {
+    const field = draftField.current;
+    const body = sessionBody.current;
+    if (field === null || body === null) return;
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement !== field) return;
+      if (field.selectionStart === field.value.length) field.scrollTop = field.scrollHeight;
+      if (body.scrollHeight > body.clientHeight) field.scrollIntoView({ block: 'nearest' });
+    });
+    observer.observe(body);
+    observer.observe(field);
+    return () => {
+      observer.disconnect();
+    };
+  }, [attachments.attached.length, attachments.notice]);
 
   const send = () => {
     const text = draft.trim();
@@ -569,7 +590,12 @@ export function SessionPage({
   return (
     <TimelineActionsContext value={actions}>
       <CommandActionsContext value={commands}>
-        <div className="grid h-full min-h-0 grid-cols-1 grid-rows-[1fr_auto]">
+        {/* Keep room for the conversation. The browser rows and the draft share the remaining
+            height. Only a split too short for even one line of each scrolls as a whole. */}
+        <div
+          ref={sessionBody}
+          className="relative flex h-full min-h-0 min-w-0 flex-col overflow-auto"
+        >
           {/* Positioned, so that text for VoiceOver alone, taken out of the flow, stays inside the scroll
           area instead of lengthening the window's page. */}
           <section
@@ -579,9 +605,10 @@ export function SessionPage({
               const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
               following.current = scrollHeight - scrollTop - clientHeight < 32;
             }}
-            className="relative min-h-0 overflow-y-auto px-5 pt-2 pb-5 font-mono text-[12.5px]/[1.75] text-muted"
+            className="relative min-h-[clamp(3rem,25%,8rem)] flex-1 overflow-y-auto px-5 pt-2 font-mono text-[12.5px]/[1.75] text-muted [container-type:size]"
           >
-            <div ref={activity}>
+            {/* In a short activity, leave the last line visible when following the end. */}
+            <div ref={activity} className="pb-[min(1.25rem,5cqh)]">
               {(accounts?.signedOut(provider) === true ||
                 accounts?.notInstalled(provider) === true ||
                 accounts?.downloading(provider) === true) &&
@@ -614,12 +641,12 @@ export function SessionPage({
           {/* The composer, on which images can be dropped, marked while they are dragged over it. */}
           <div
             {...attachments.dropZone}
-            className={`mx-5 mb-3 rounded-md ${attachments.dropping ? 'outline-2 outline-offset-2 outline-accent outline-dashed' : ''}`}
+            className={`mx-5 flex min-h-0 flex-col rounded-md ${attachments.dropping ? 'outline-2 outline-offset-2 outline-accent outline-dashed' : ''}`}
           >
             {aboveComposer}
             {/* The divider above the composer, with the provider's notice of its usage limits and the
               context in use near its end. */}
-            <div className="flex h-4 items-center gap-2">
+            <div className="flex min-h-4 shrink-0 flex-wrap items-center justify-end gap-x-2 [&>*]:max-w-full">
               <div className="h-px min-w-0 flex-1 bg-line" />
               {notice}
               {hasContext && <ContextUsage {...context} />}
@@ -633,8 +660,9 @@ export function SessionPage({
                 {attachments.notice}
               </p>
             )}
-            <div className="mt-1 flex items-end gap-2">
+            <div className="mt-1 flex max-h-40 min-h-[1lh] items-end gap-2 text-[12.5px]/[1.75]">
               <textarea
+                ref={draftField}
                 aria-label={placeholder}
                 placeholder={placeholder}
                 value={draft}
@@ -650,7 +678,7 @@ export function SessionPage({
                   event.preventDefault();
                   send();
                 }}
-                className="max-h-40 min-w-0 flex-1 resize-none bg-transparent font-mono text-[12.5px]/[1.75] text-ink outline-none [field-sizing:content] placeholder:text-placeholder"
+                className="min-w-0 flex-1 resize-none scroll-my-1 self-stretch bg-transparent font-mono text-ink outline-none [field-sizing:content] placeholder:text-placeholder"
               />
               {sessionId !== null && state?.turnRunning === true && (
                 <button
@@ -668,9 +696,7 @@ export function SessionPage({
               state comes, and show nothing until then rather than the defaults they would change
               from. */}
             <div
-              className={
-                sessionId !== null && state === null && starting === null ? 'invisible' : undefined
-              }
+              className={`shrink-0 pb-3 ${sessionId !== null && state === null && starting === null ? 'invisible' : ''}`}
             >
               <SessionSettings settings={choosers} />
             </div>

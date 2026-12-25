@@ -86,61 +86,64 @@ export function AutomationLine({
     );
   };
   return (
-    <div className="mb-1.5 flex max-h-28 min-w-0 flex-col gap-1 overflow-y-auto text-[11px] text-faint">
-      {rows.map(({ target, members }) => {
-        const phase = phaseOf(state, members);
-        const tab = target.ref.kind === 'browser-tab';
-        // Tabs on one site differ by their pages' titles; a page without one goes by its host.
-        const place = targetName(target);
-        const title = tab ? pageTitle(target) : null;
-        const name = title ?? place ?? t('sessions.automation.line.blank');
-        const spoken =
-          title !== null && place !== null
-            ? t('sessions.automation.line.titled', { title, place })
-            : name;
-        const where = tab && shown(target) ? 'panel' : deliveryOn(state, target.ref);
-        const facts = [
-          title === null ? null : place,
-          sharingTag(sharingWords(target.sharing, target.browser, target.profile ?? null), t),
-          t(`sessions.automation.line.${where}`),
-        ].filter((fact) => fact !== null);
-        const [before = '', after = ''] = t(`sessions.automation.line.${phase}`, {
-          target: TARGET,
-        }).split(TARGET);
-        return (
-          <div key={target.ref.id} className="flex min-w-0 items-center gap-2">
-            <StatusDot status={phaseDots[phase]} />
-            <span className="min-w-0 truncate">
-              {before}
-              <span className="font-medium text-ink">{name}</span>
-              {[after, ...facts.map((fact) => ` · ${fact}`)].join('')}
-            </span>
-            <span className="flex-1" />
-            {!shown(target) && (
-              <Button
-                small
-                label={t('sessions.automation.line.show')}
-                spoken={t('sessions.automation.line.showNamed', { target: spoken })}
-                onClick={() => {
-                  act('show', () => onShow(members));
-                }}
-              />
-            )}
-            {tab && (
-              <Button
-                small
-                label={t('sessions.automation.line.close')}
-                spoken={t('sessions.automation.line.closeNamed', { target: spoken })}
-                disabled={closing.has(target.ref.id)}
-                onClick={() => {
-                  close(target);
-                }}
-              />
-            )}
-          </div>
-        );
-      })}
-      <span role="status" className="min-w-0 truncate text-del empty:hidden">
+    <>
+      <div className="-mr-3 mb-1.5 flex max-h-28 min-h-5 min-w-0 flex-col gap-1 overflow-y-auto pr-3 text-[11px] text-faint">
+        {rows.map(({ target, members }) => {
+          const phase = phaseOf(state, members);
+          const tab = target.ref.kind === 'browser-tab';
+          // Tabs on one site differ by their pages' titles; a page without one goes by its host.
+          const place = targetName(target);
+          const title = tab ? pageTitle(target) : null;
+          const name = title ?? place ?? t('sessions.automation.line.blank');
+          const spoken =
+            title !== null && place !== null
+              ? t('sessions.automation.line.titled', { title, place })
+              : name;
+          const where = tab && shown(target) ? 'panel' : deliveryOn(state, target.ref);
+          const facts = [
+            title === null ? null : place,
+            sharingTag(sharingWords(target.sharing, target.browser, target.profile ?? null), t),
+            t(`sessions.automation.line.${where}`),
+          ].filter((fact) => fact !== null);
+          const [before = '', after = ''] = t(`sessions.automation.line.${phase}`, {
+            target: TARGET,
+          }).split(TARGET);
+          return (
+            <div key={target.ref.id} className="flex min-w-0 items-center gap-2">
+              <StatusDot status={phaseDots[phase]} />
+              <span className="min-w-0 truncate">
+                {before}
+                <span className="font-medium text-ink">{name}</span>
+                {[after, ...facts.map((fact) => ` · ${fact}`)].join('')}
+              </span>
+              <span className="flex-1" />
+              {!shown(target) && (
+                <Button
+                  small
+                  label={t('sessions.automation.line.show')}
+                  spoken={t('sessions.automation.line.showNamed', { target: spoken })}
+                  onClick={() => {
+                    act('show', () => onShow(members));
+                  }}
+                />
+              )}
+              {tab && (
+                <Button
+                  small
+                  label={t('sessions.automation.line.close')}
+                  spoken={t('sessions.automation.line.closeNamed', { target: spoken })}
+                  disabled={closing.has(target.ref.id)}
+                  onClick={() => {
+                    close(target);
+                  }}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {/* A failure must stay visible even if the list has room for only one tab. */}
+      <span role="status" className="mb-1.5 shrink-0 text-[11px] text-del empty:hidden">
         {problem === null
           ? ''
           : t(
@@ -149,7 +152,7 @@ export function AutomationLine({
                 : 'sessions.automation.line.cantClose',
             )}
       </span>
-    </div>
+    </>
   );
 }
 

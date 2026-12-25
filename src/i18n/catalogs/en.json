@@ -36,6 +36,8 @@
   "sessions": {
     "heading": "Sessions",
     "newSession": "New session",
+    "collapseChildren": "Collapse child sessions of {{title}}",
+    "expandChildren": "Expand child sessions of {{title}}",
     "filter": "Filter sessions by workspace",
     "allWorkspaces": "All workspaces",
     "all": "All",

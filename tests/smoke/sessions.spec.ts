@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import { channels } from '../../src/app/shared/bridge';
+import type { AutomationSnapshot, TargetSummary } from '../../src/sessions/shared/automation';
 import {
   initialSessionState,
   type SessionState,
@@ -164,6 +165,162 @@ async function showReply(app: ElectronApplication, text: string, cwd = summary.c
   await window.getByRole('button', { name: /Long session/ }).click();
   return window;
 }
+
+// Simulate open tabs and a grant without launching a browser or provider.
+async function sessionWithTabs(app: ElectronApplication) {
+  await app.firstWindow();
+  const tab: TargetSummary = {
+    ref: { kind: 'browser-tab', id: 'tab', generation: 1 },
+    owner: summary.id,
+    name: 'Documentation',
+    address: 'https://example.com/docs',
+    sharing: 'app',
+    browser: 'embedded',
+  };
+  const snapshot: AutomationSnapshot = {
+    sessionId: summary.id,
+    policy: { mode: 'auto', sandbox: 'workspace-write' },
+    policyEpoch: 1,
+    phase: 'idle',
+    resources: [
+      tab,
+      ...Array.from({ length: 7 }, (_, i) => ({
+        ...tab,
+        ref: { ...tab.ref, id: String(i) },
+        name: `Page ${String(i)}`,
+      })),
+    ],
+    grants: [
+      {
+        id: 'grant',
+        target: tab,
+        summaryAt: 0,
+        operationKind: 'browser-tab',
+        scope: 'session',
+        issuedAt: 0,
+      },
+    ],
+    operations: [],
+    pendingApprovals: [],
+    foregroundOwner: null,
+    availability: { tools: 'ready', images: 'supported' },
+    endedGrants: [],
+    recentCalls: [],
+    presentationNotices: [],
+  };
+  await app.evaluate(
+    ({ ipcMain }, { channels, data }) => {
+      const snapshot = JSON.parse(data) as AutomationSnapshot;
+      for (const channel of [channels.snapshot, channels.subscribe, channels.unsubscribe]) {
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, () =>
+          channel === channels.snapshot
+            ? { epoch: 'fixture', sequence: 0, sessionId: snapshot.sessionId, value: snapshot }
+            : undefined,
+        );
+      }
+    },
+    { channels: channels.automation, data: JSON.stringify(snapshot) },
+  );
+  const window = await showReply(app, 'Last line.');
+  const panel = window.locator('[data-panel]');
+  const activity = panel.getByRole('region', { name: 'Activity' });
+  const input = panel.getByRole('textbox', { name: 'Message' });
+  const close = panel.getByRole('button', { name: /^Close: Documentation/ });
+  await expect(close).toBeVisible();
+  // Give the real pane the space of a short, narrow split without dragging a divider.
+  const resize = (height: number) =>
+    panel.evaluate((pane, height) => {
+      pane.style.width = '240px';
+      pane.style.height = `${String(height)}px`;
+    }, height);
+  return { window, panel, activity, input, close, resize };
+}
+
+test('a short session keeps browser rows and a multiline draft inside its panel', async () => {
+  await withApp(async (app) => {
+    const { panel, activity, input, close, resize } = await sessionWithTabs(app);
+    const draft = 'A long draft\n'.repeat(15).trim();
+    await input.fill(draft);
+    await resize(220);
+    const settings = panel.getByRole('button', { name: /^Session settings/ });
+    await expect(settings).toBeVisible();
+    const box = (element: typeof input) =>
+      element.evaluate((node) => {
+        const { top, bottom, height } = node.getBoundingClientRect();
+        return { top, bottom, height };
+      });
+    await expect(activity.getByText('Last line.')).toBeInViewport({ ratio: 1 });
+    expect((await box(activity)).height).toBeGreaterThan(40);
+    expect((await box(activity)).bottom).toBeLessThanOrEqual((await box(close)).top);
+    expect((await box(close)).bottom).toBeLessThanOrEqual((await box(input)).top);
+    expect((await box(input)).height).toBeGreaterThan(20);
+    expect((await box(input)).bottom).toBeLessThanOrEqual((await box(settings)).top);
+    expect((await box(settings)).bottom).toBeLessThanOrEqual((await box(panel)).bottom);
+    // The active field and the end of the draft stay visible without another focus or keypress.
+    await resize(120);
+    await expect(input).toBeFocused();
+    await expect(input).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        input.evaluate((field) => field.scrollHeight - field.clientHeight - field.scrollTop),
+      )
+      .toBeLessThan(1);
+    await resize(220);
+    const last = panel.getByRole('button', { name: /^Close: Page 6/ });
+    await last.focus();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await resize(120);
+    await settings.focus();
+    await expect(settings).toBeInViewport({ ratio: 1 });
+    await input.focus();
+    await expect(input).toBeInViewport({ ratio: 1 });
+    await resize(540);
+    await expect(input).toHaveValue(draft);
+    expect((await box(input)).height).toBeGreaterThan(140);
+    await input.fill('');
+    expect((await box(input)).height).toBeLessThan(25);
+  }, '--lang=en-US');
+});
+
+test('a short session shows tab errors and keeps the draft visible after an image paste', async () => {
+  await withApp(async (app) => {
+    const { window, panel, input, close, resize } = await sessionWithTabs(app);
+    // A refused Close has to be visible even when the list overflows.
+    await app.evaluate(({ ipcMain }, channel) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, () => ({ status: 'refused', code: 'busy', dispatched: false }));
+    }, channels.browser.command);
+    await resize(220);
+    await close.click();
+    await expect(panel.getByText('It couldn’t be closed.')).toBeInViewport({ ratio: 1 });
+
+    // A paste can move a focused, single-line draft without resizing the field.
+    await input.fill('Check these images');
+    await window.evaluate(`(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 240;
+      canvas.height = 90;
+      const image = await new Promise(resolve => canvas.toBlob(resolve));
+      const clipboardData = new DataTransfer();
+      for (let i = 0; i < 10; i++) {
+        clipboardData.items.add(new File([image], i + '.png', { type: 'image/png' }));
+      }
+      document.activeElement.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
+      );
+    })()`);
+    const images = panel.getByRole('list', { name: 'Images to send' });
+    await expect(images.getByRole('listitem')).toHaveCount(10);
+    await expect(input).toBeInViewport({ ratio: 1 });
+    await resize(320);
+    await expect(images).toBeInViewport({ ratio: 1 });
+    await expect(input).toBeInViewport({ ratio: 1 });
+    expect(await images.evaluate((list) => list.scrollHeight > list.clientHeight)).toBe(true);
+    await images.getByRole('button', { name: 'Remove Image 10' }).click();
+    await expect(images.getByRole('listitem')).toHaveCount(9);
+  }, '--lang=en-US');
+});
 
 test('compaction stays in view below a long task list in a small window', async () => {
   await withApp(async (app) => {
@@ -690,6 +847,42 @@ test('a session has its history read ahead as the pointer rests on its row, and 
     await app.close();
     data.remove();
   }
+});
+
+test('the session disclosure sits on the left and keeps top-level titles aligned', async () => {
+  await withApp(async (app) => {
+    const window = await app.firstWindow();
+    await window.getByRole('heading', { name: 'Sessions' }).waitFor();
+    const sessions = [
+      summary,
+      { ...summary, id: 's2', sessionId: 'p2', title: 'Child', parent: summary.id },
+      { ...summary, id: 's3', sessionId: 'p3', title: 'Other' },
+    ];
+    await app.evaluate(
+      ({ ipcMain }, { channel, sessions }) => {
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, () => ({ sessions, archived: 0, shown: [] }));
+      },
+      { channel: channels.sessions.list, sessions },
+    );
+    await window.reload();
+    const list = window.getByRole('list', { name: 'Sessions' });
+    const toggle = list.getByRole('button', { name: 'Collapse child sessions of Long session' });
+    const left = (title: string) =>
+      list.getByText(title, { exact: true }).evaluate((node) => node.getBoundingClientRect().left);
+    const parent = await left('Long session');
+    expect(await toggle.evaluate((node) => node.getBoundingClientRect().right)).toBeLessThan(
+      parent,
+    );
+    expect(await left('Other')).toBe(parent);
+    expect(await left('Child')).toBeGreaterThan(parent);
+    await toggle.press('Space');
+    await expect(list.getByText('Child')).toHaveCount(0);
+    expect(await left('Other')).toBe(parent);
+    await window.keyboard.press('Enter');
+    await expect(list.getByText('Child')).toBeVisible();
+    await expect(window.locator('[data-panel]')).toHaveCount(0);
+  }, '--lang=en-US');
 });
 
 test('the Sessions list searches by title and by conversation, from a field in the filter’s place', async () => {

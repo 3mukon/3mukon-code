@@ -36,6 +36,8 @@
   "sessions": {
     "heading": "会话",
     "newSession": "新建会话",
+    "collapseChildren": "收起「{{title}}」的子会话",
+    "expandChildren": "展开「{{title}}」的子会话",
     "filter": "按工作区筛选会话",
     "allWorkspaces": "所有工作区",
     "all": "全部",

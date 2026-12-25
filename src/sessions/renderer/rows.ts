@@ -63,6 +63,13 @@ export function useReadAhead(
   const readAhead = useRef<{ timer?: ReturnType<typeof setTimeout>; done: boolean }>({
     done: false,
   });
+  // Folding, filtering or virtualizing a row can remove it without a pointer leave.
+  useLayoutEffect(() => {
+    const pending = readAhead.current;
+    return () => {
+      clearTimeout(pending.timer);
+    };
+  }, [session.status]);
   const now = () => {
     clearTimeout(readAhead.current.timer);
     if (readAhead.current.done || session.status !== 'closed' || onReadAhead === undefined) return;

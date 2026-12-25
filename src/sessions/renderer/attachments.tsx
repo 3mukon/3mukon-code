@@ -96,7 +96,10 @@ export function Attachments({
 }) {
   const { t } = useTranslation();
   return (
-    <ul aria-label={t('sessions.image.attached')} className="mt-1.5 flex flex-wrap gap-2">
+    <ul
+      aria-label={t('sessions.image.attached')}
+      className="-mx-2 flex max-h-36 min-h-17 flex-wrap content-start gap-2 overflow-y-auto px-2 pt-1.5 pb-1"
+    >
       {attached.map((attachment, index) => {
         const label = t('sessions.image.alt', { index: index + 1 });
         return (

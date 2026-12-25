@@ -1268,11 +1268,14 @@ describe('App', () => {
     bridge.sessions.showMenu = menu;
     await renderApp(bridge);
     const list = within(screen.getByRole('region', { name: 'Sessions' }));
-    const row = list.getByRole('button', { name: /Fix the build/ });
+    const row = list.getByRole('button', { name: /^Idle Fix the build/ });
     fireEvent.click(row);
     fireEvent.click(list.getByRole('button', { name: /Write the tests/ }));
     const closeButtons = () =>
       within(screen.getByRole('main')).queryAllByRole('button', { name: 'Close panel' });
+    fireEvent.click(list.getByRole('button', { name: 'Collapse child sessions of Fix the build' }));
+    expect(list.queryByRole('button', { name: /Write the tests/ })).toBeNull();
+    expect(closeButtons()).toHaveLength(2);
     fireEvent.contextMenu(row);
     expect(menu).toHaveBeenCalledWith(parent.id);
     expect(closeButtons()).toHaveLength(2);

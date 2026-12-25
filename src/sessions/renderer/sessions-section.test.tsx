@@ -119,6 +119,66 @@ describe('SessionsSection', () => {
     expect(items().map((item) => item.getAttribute('aria-level'))).toEqual(['1', '1']);
   });
 
+  it('folds just one parent, independently of opening, dragging or reordering sessions', () => {
+    const parent = session('p', '/web', { title: 'Parent' });
+    const child = session('c', '/web', { title: 'Child', parent: 'p' });
+    const other = session('q', '/web', { title: 'Other' });
+    const sibling = session('d', '/web', { title: 'Review', parent: 'q' });
+    const onOpenSession = vi.fn();
+    const onPressSession = vi.fn();
+    const props = { bridge: unsearched, folders: [], onOpenSession, onPressSession };
+    const { rerender } = render(
+      <SessionsSection {...props} sessions={[parent, child, other, sibling]} />,
+    );
+    const button = screen.getByRole('button', { name: 'Collapse child sessions of Parent' });
+    expect(button.nextElementSibling).toBe(screen.getByText('Parent').closest('button'));
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.pointerDown(button);
+    fireEvent.click(button);
+    expect(onPressSession).not.toHaveBeenCalled();
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(rows()).toEqual(['IdleParentweb', 'IdleOtherweb', 'IdleReviewweb']);
+    const items = within(region()).getAllByRole('listitem');
+    expect(items.map((item) => item.getAttribute('aria-setsize'))).toEqual(['3', '3', '3']);
+    expect(items.map((item) => item.getAttribute('aria-posinset'))).toEqual(['1', '2', '3']);
+    const newer = session('e', '/web', { title: 'New', parent: 'p' });
+    rerender(<SessionsSection {...props} sessions={[newer, other, parent, child]} />);
+    expect(rows()).toEqual(['IdleOtherweb', 'IdleParentweb']);
+    expect(screen.queryByRole('button', { name: /child sessions of Other/ })).toBeNull();
+    fireEvent.click(screen.getByText('Parent'));
+    expect(onOpenSession).toHaveBeenCalledWith(parent);
+    const expand = screen.getByRole('button', { name: 'Expand child sessions of Parent' });
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(expand);
+    expect(rows()).toEqual(['IdleOtherweb', 'IdleParentweb', 'IdleNewweb', 'IdleChildweb']);
+  });
+
+  it('cancels a pending history read when folding a child out of the list', () => {
+    vi.useFakeTimers();
+    try {
+      const family = [
+        session('p', '/web', { title: 'Parent' }),
+        session('c', '/web', { title: 'Child', parent: 'p', status: 'closed' }),
+      ];
+      const read = vi.fn();
+      render(
+        <SessionsSection
+          bridge={unsearched}
+          folders={[]}
+          sessions={family}
+          onOpenSession={vi.fn()}
+          onReadAhead={read}
+        />,
+      );
+      fireEvent.pointerEnter(screen.getByRole('button', { name: /Closed Child/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse child sessions of Parent' }));
+      vi.advanceTimersByTime(200);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens a session page with New session, and shows a session clicked in the list', () => {
     const onNewSession = vi.fn();
     const onOpenSession = vi.fn();
@@ -328,6 +388,25 @@ describe('SessionsSection search', () => {
     expect(within(region()).queryByRole('searchbox')).toBeNull();
     within(region()).getByRole('combobox', { name: 'Filter sessions by workspace' });
     expect(rows()).toHaveLength(4);
+  });
+
+  it('reveals matching children during search and restores the fold when it ends', async () => {
+    const family = [
+      session('p', '/web', { title: 'Build' }),
+      session('c', '/web', { title: 'Build tests', parent: 'p' }),
+      session('d', '/web', { title: 'Review', parent: 'p' }),
+    ];
+    const bridge = conversations({ p: undefined, c: undefined });
+    render(<SessionsSection sessions={family} folders={[]} bridge={bridge} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse child sessions of Build' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search sessions' }));
+    const field = screen.getByRole('searchbox');
+    fireEvent.change(field, { target: { value: 'Build' } });
+    expect(rows()).toEqual(['IdleBuildweb']);
+    await screen.findByText('Build tests');
+    expect(rows()).toEqual(['IdleBuildweb', 'IdleBuild testsweb']);
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(rows()).toEqual(['IdleBuildweb']);
   });
 
   it('closes the field left empty, and keeps it open while it has a query', () => {

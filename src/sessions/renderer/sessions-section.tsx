@@ -1,6 +1,6 @@
 import { useId, useState, type PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Search } from '../../ui/renderer/icons';
+import { ChevronRight, Plus, Search } from '../../ui/renderer/icons';
 import { SearchField } from '../../ui/renderer/search-field';
 import { Select } from '../../ui/renderer/select';
 import { StatusDot } from '../../ui/renderer/status-dot';
@@ -19,7 +19,7 @@ export interface SessionFolder {
   path: string;
 }
 
-interface SessionsSectionProps {
+interface SessionsSectionProps extends SessionActions {
   // The sessions that are not archived, the most recently active first.
   sessions: SessionSummary[];
   // The folders the filter offers, in order.
@@ -28,6 +28,9 @@ interface SessionsSectionProps {
   bridge: Pick<SessionsBridge, 'search'>;
   // Opens a new session page; New session stays disabled without it.
   onNewSession?: () => void;
+}
+
+interface SessionActions {
   // Shows a session, as a click on it in the list asks.
   onOpenSession?: (session: SessionSummary) => void;
   // Offers a session's menu, as a secondary click on it or VoiceOver's menu command asks.
@@ -54,16 +57,14 @@ export function SessionsSection({
   folders,
   bridge,
   onNewSession,
-  onOpenSession,
-  onSessionMenu,
-  onPressSession,
-  onReadAhead,
+  ...actions
 }: SessionsSectionProps) {
   const { t } = useTranslation();
   const heading = useId();
   const [filterId, setFilterId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   // A folder that has left the list no longer narrows it.
   const filter = folders.find((folder) => folder.id === filterId);
   const inFolder =
@@ -72,6 +73,14 @@ export function SessionsSection({
   const closeSearch = () => {
     setQuery('');
     setSearchOpen(false);
+  };
+  const toggleChildren = (id: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (current.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   return (
@@ -137,7 +146,7 @@ export function SessionsSection({
           </>
         )}
       </div>
-      {found.searching && found.unread > 0 && (
+      {found.unread > 0 && (
         <p role="status" className="px-2 text-[11px] text-faint">
           {t('sessions.search.unread', { count: found.unread })}
         </p>
@@ -145,13 +154,10 @@ export function SessionsSection({
       {found.none && <p className="px-2 text-[11px] text-faint">{t('sessions.search.none')}</p>}
       {found.sessions.length > 0 && (
         <SessionRows
-          rows={nested(found.sessions)}
+          {...nested(found.sessions, found.showingMatches ? null : collapsed)}
+          onToggle={toggleChildren}
           labelledBy={heading}
-          className="min-h-0"
-          {...(onOpenSession === undefined ? {} : { onOpen: onOpenSession })}
-          {...(onSessionMenu === undefined ? {} : { onMenu: onSessionMenu })}
-          {...(onPressSession === undefined ? {} : { onPress: onPressSession })}
-          {...(onReadAhead === undefined ? {} : { onReadAhead })}
+          {...actions}
         />
       )}
     </section>
@@ -162,60 +168,47 @@ export function SessionsSection({
 interface Row {
   session: SessionSummary;
   depth: 0 | 1;
+  // Only parents with children in this list offer a disclosure.
+  expanded?: boolean;
 }
 
 // The sessions in the list's order, each child beneath its parent, indented, where both are shown,
 // the children following their parent in the list's order, and otherwise on its own (ADR-0036).
-function nested(sessions: readonly SessionSummary[]): Row[] {
+// Search matches always show, without changing the user's choices in the ordinary list.
+function nested(sessions: readonly SessionSummary[], collapsed: ReadonlySet<string> | null) {
   const shown = new Set(sessions.map((session) => session.id));
-  const beneath = new Map<string, SessionSummary[]>();
-  for (const session of sessions) {
-    if (session.parent === undefined || !shown.has(session.parent)) continue;
-    beneath.set(session.parent, [...(beneath.get(session.parent) ?? []), session]);
-  }
-  return sessions.flatMap((session): Row[] =>
-    session.parent !== undefined && shown.has(session.parent)
-      ? []
-      : [
-          { session, depth: 0 },
-          ...(beneath.get(session.id) ?? []).map((child) => ({
-            session: child,
-            depth: 1 as const,
-          })),
-        ],
+  // The undefined group holds top-level rows, including children whose parent is filtered out.
+  const groups = Map.groupBy(sessions, ({ parent }) =>
+    parent !== undefined && shown.has(parent) ? parent : undefined,
   );
+  const rows: Row[] = [];
+  for (const session of groups.get(undefined) ?? []) {
+    const children = groups.get(session.id);
+    const expanded = children && collapsed ? !collapsed.has(session.id) : undefined;
+    rows.push({ session, depth: 0, expanded });
+    if (children && expanded !== false) {
+      for (const child of children) rows.push({ session: child, depth: 1 });
+    }
+  }
+  // Reserve the arrow column even when the parent itself scrolls out of view.
+  return { rows, grouped: collapsed !== null && groups.size > 1 };
 }
 
-interface SessionRowsProps {
-  // The sessions' rows, in the order the list shows them.
+interface RowActions extends SessionActions {
+  onToggle: (id: string) => void;
+}
+
+interface SessionRowsProps extends RowActions {
   rows: Row[];
-  // The id of what names the list for VoiceOver, such as its heading.
-  labelledBy?: string;
-  // Sizes the scroll area, such as how tall it may grow.
-  className: string;
-  // Shows a session; the rows are disabled without it.
-  onOpen?: (session: SessionSummary) => void;
-  // Offers a session's menu.
-  onMenu?: (session: SessionSummary) => void;
-  // A press on a session's row, which may become a drag elsewhere.
-  onPress?: (session: SessionSummary, press: PointerEvent<HTMLElement>) => void;
-  // Reads a session's history ahead of showing it.
-  onReadAhead?: (session: SessionSummary) => void;
+  grouped: boolean;
+  labelledBy: string;
 }
 
 // Session rows in a scroll area of their own, which renders only the rows in view and a few on either
 // side, so that a long list costs no more to show than a short one. Each row tells VoiceOver where it
 // lies in the whole list, and the row with the keyboard focus stays while it is scrolled out of view,
 // keeping the focus.
-function SessionRows({
-  rows,
-  labelledBy,
-  className,
-  onOpen,
-  onMenu,
-  onPress,
-  onReadAhead,
-}: SessionRowsProps) {
+function SessionRows({ rows, grouped, labelledBy, ...actions }: SessionRowsProps) {
   const [area, setArea] = useState<HTMLDivElement | null>(null);
   // The session whose row has the keyboard focus.
   const [focused, setFocused] = useState<string | null>(null);
@@ -225,12 +218,12 @@ function SessionRows({
 
   return (
     // Positioned, so that the statuses for VoiceOver alone stay inside the scroll area.
-    <div ref={setArea} className={`relative overflow-y-auto ${className}`}>
+    <div ref={setArea} className="relative min-h-0 overflow-y-auto">
       <ul aria-labelledby={labelledBy} className="relative" style={{ height: count * ROW_HEIGHT }}>
         {rendered.map((index) => {
           const row = rows[index];
           if (row === undefined) return null;
-          const { session, depth } = row;
+          const { session, depth, expanded } = row;
           return (
             <li
               key={session.id}
@@ -243,17 +236,10 @@ function SessionRows({
               onBlur={() => {
                 setFocused(null);
               }}
-              className="absolute inset-x-0"
+              className={`absolute inset-x-0 flex items-center ${grouped && expanded === undefined ? 'pl-5' : ''}`}
               style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT }}
             >
-              <SessionRow
-                session={session}
-                depth={depth}
-                {...(onOpen === undefined ? {} : { onOpen })}
-                {...(onMenu === undefined ? {} : { onMenu })}
-                {...(onPress === undefined ? {} : { onPress })}
-                {...(onReadAhead === undefined ? {} : { onReadAhead })}
-              />
+              <SessionRow {...row} {...actions} />
             </li>
           );
         })}
@@ -262,61 +248,78 @@ function SessionRows({
   );
 }
 
-interface SessionRowProps {
-  session: SessionSummary;
-  // 1 for a child beneath its parent, which the row indents.
-  depth?: 0 | 1;
-  // Shows the session; the row is disabled without it.
-  onOpen?: (session: SessionSummary) => void;
-  // Offers the session's menu.
-  onMenu?: (session: SessionSummary) => void;
-  // A press on the row, which may become a drag elsewhere.
-  onPress?: (session: SessionSummary, press: PointerEvent<HTMLElement>) => void;
-  // Reads the session's history ahead of showing it.
-  onReadAhead?: (session: SessionSummary) => void;
-}
-
 // A session as the list shows it, filling its row: its status as a dot and in words for VoiceOver, its
 // title or else its provider's name, and its folder's name, with the path in the tooltip. A click or
 // Return shows it, a press goes to whoever drags it elsewhere, and a secondary click or VoiceOver's
 // menu command offers its menu. The history of a session that is not running is read ahead as the
 // user reaches for the row.
-function SessionRow({ session, depth = 0, onOpen, onMenu, onPress, onReadAhead }: SessionRowProps) {
+function SessionRow({
+  session,
+  depth,
+  expanded,
+  onToggle,
+  onOpenSession,
+  onSessionMenu,
+  onPressSession,
+  onReadAhead,
+}: Row & RowActions) {
   const { t } = useTranslation();
   const readAhead = useReadAhead(session, onReadAhead);
+  const title =
+    session.title === undefined || session.title === ''
+      ? t(`providers.${session.provider}`)
+      : session.title;
+  const toggleLabel =
+    expanded === undefined
+      ? undefined
+      : t(expanded ? 'sessions.collapseChildren' : 'sessions.expandChildren', { title });
   return (
-    <button
-      type="button"
-      disabled={onOpen === undefined}
-      onPointerDown={(event) => {
-        readAhead.now();
-        onPress?.(session, event);
-      }}
-      onPointerEnter={readAhead.soon}
-      onPointerLeave={readAhead.never}
-      onFocus={readAhead.soon}
-      onBlur={readAhead.never}
-      onClick={() => {
-        onOpen?.(session);
-      }}
-      onContextMenu={(event) => {
-        if (onMenu === undefined) return;
-        event.preventDefault();
-        onMenu(session);
-      }}
-      className={`flex h-full w-full items-center gap-2 rounded-md pr-2 text-left enabled:hover:bg-hover ${depth === 1 ? 'pl-6' : 'pl-2'}`}
-    >
-      <StatusDot status={statusDots[session.status]} />
-      <span className="sr-only">{t(`sessions.status.${session.status}`)}</span>
-      <span className="min-w-0 flex-1 truncate">
-        {session.title === undefined || session.title === ''
-          ? t(`providers.${session.provider}`)
-          : session.title}
-      </span>
-      <span title={session.cwd} className="max-w-[45%] shrink-0 truncate text-[11px] text-faint">
-        {folderName(session.cwd)}
-      </span>
-    </button>
+    <>
+      {expanded !== undefined && (
+        <button
+          type="button"
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          aria-expanded={expanded}
+          onClick={() => {
+            onToggle(session.id);
+          }}
+          className="grid size-5 shrink-0 place-items-center rounded-md text-faint hover:bg-hover hover:text-ink"
+        >
+          <ChevronRight
+            className={`size-3.5 motion-safe:transition-transform ${expanded ? 'rotate-90' : ''}`}
+          />
+        </button>
+      )}
+      <button
+        type="button"
+        disabled={onOpenSession === undefined}
+        onPointerDown={(event) => {
+          readAhead.now();
+          onPressSession?.(session, event);
+        }}
+        onPointerEnter={readAhead.soon}
+        onPointerLeave={readAhead.never}
+        onFocus={readAhead.soon}
+        onBlur={readAhead.never}
+        onClick={() => {
+          onOpenSession?.(session);
+        }}
+        onContextMenu={(event) => {
+          if (onSessionMenu === undefined) return;
+          event.preventDefault();
+          onSessionMenu(session);
+        }}
+        className={`flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pr-2 text-left enabled:hover:bg-hover ${depth === 1 ? 'pl-6' : 'pl-2'}`}
+      >
+        <StatusDot status={statusDots[session.status]} />
+        <span className="sr-only">{t(`sessions.status.${session.status}`)}</span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span title={session.cwd} className="max-w-[45%] shrink-0 truncate text-[11px] text-faint">
+          {folderName(session.cwd)}
+        </span>
+      </button>
+    </>
   );
 }
 

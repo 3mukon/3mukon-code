@@ -115,7 +115,7 @@ export function ArchivedPanel({
           onChange={setQuery}
           clearLabel={t('sessions.search.clear')}
         />
-        {found.searching && found.unread > 0 && (
+        {found.unread > 0 && (
           <p role="status" className="px-1 text-[11px] text-faint">
             {t('sessions.search.unread', { count: found.unread })}
           </p>

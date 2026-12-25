@@ -8,8 +8,8 @@ const SEARCH_AFTER = 150;
 const SEARCH_AGAIN = 2_000;
 
 export interface SessionsFound {
-  // Whether there is a query to search for.
-  searching: boolean;
+  // The list has an answer to show, even if the latest query is still pending.
+  showingMatches: boolean;
   // Whether it is known that no session of the list matches the query: the main process, having read
   // every session, found none for it, or for a query it only lengthens, which finds no more.
   none: boolean;
@@ -63,14 +63,15 @@ export function useSessionSearch(
     };
   }, [bridge, query, archived, searching]);
 
-  const whole = { sessions, snippets: new Map<string, string>(), unread: 0 };
-  if (!searching) return { searching, none: false, ...whole };
   const standing =
-    answer !== null && (query.startsWith(answer.query) || answer.query.startsWith(query))
+    searching &&
+    answer !== null &&
+    (query.startsWith(answer.query) || answer.query.startsWith(query))
       ? answer
       : null;
-  if (standing === null) return { searching, none: false, ...whole };
   const snippets = new Map<string, string>();
+  if (standing === null)
+    return { showingMatches: false, none: false, sessions, snippets, unread: 0 };
   const found = sessions.filter((session) => {
     if (!standing.found.has(session.id)) return false;
     const snippet = standing.found.get(session.id);
@@ -78,7 +79,7 @@ export function useSessionSearch(
     return true;
   });
   return {
-    searching,
+    showingMatches: true,
     // Each word of a query that lengthens another holds one of the other's, so it finds no more.
     none: found.length === 0 && standing.unread === 0 && query.startsWith(standing.query),
     sessions: found,
