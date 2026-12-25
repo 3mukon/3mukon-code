@@ -141,7 +141,7 @@ export function computerAutomation(
     tools: [
       tool(
         'computer_targets',
-        'Find running native macOS apps such as Finder, System Settings or Chrome for its own settings pages. Pass a discovery ID to computer_select, then use computer_windows. This bounded list excludes 3mukon-code itself. For an in-app file preview use panel_present directly.',
+        'Find running native macOS apps such as Finder, System Settings or Chrome for its own settings pages. Pass a discovery ID to computer_select, then use computer_windows. This bounded list excludes 3mukon-code itself. Use panel_present directly for UTF-8 text and supported images. Open an external viewer only on request.',
         z.strictObject({}),
         () => metadata,
         async (_args, { owner, signal }) => ({ outcome: await computer.discover(owner, signal) }),

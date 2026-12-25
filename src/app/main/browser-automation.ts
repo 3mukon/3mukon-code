@@ -172,7 +172,7 @@ export function browserTools(
   return [
     define(
       'browser_open',
-      "Open a website, localhost app or interactive local HTML file in a background browser tab. To show it to the user, call panel_present with kind browser and the returned id as tabId. For static HTML or other local files use panel_present with kind file. Pass url to navigate immediately with the same approvals as browser_navigate. Check loadError and use browser_snapshot if navigation is unverified. Prefer the app's own browser with sharing none for isolated work or app for shared sign-ins. Global uses the connected Chrome profile. Each shared tab needs its own operation grant. Verify the user's account on the page. If sign-in is needed, never enter credentials yourself. Present the tab at once with panel_present and ask the user to sign in and hand it back.",
+      "Open a website, localhost app or interactive local HTML file in a background browser tab. To show it to the user, call panel_present with kind browser and the returned id as tabId. For static HTML, other UTF-8 text and supported images use panel_present with kind file. The file argument here accepts only self-contained HTML. Pass url to navigate immediately with the same approvals as browser_navigate. Check loadError and use browser_snapshot if navigation is unverified. Prefer the app's own browser with sharing none for isolated work or app for shared sign-ins. Global uses the connected Chrome profile. Each shared tab needs its own operation grant. Verify the user's account on the page. If sign-in is needed, never enter credentials yourself. Present the tab at once with panel_present and ask the user to sign in and hand it back.",
       z
         .strictObject({
           sharing: z

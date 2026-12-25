@@ -3,6 +3,10 @@ import type { ARTIFACT_LIMITS, PRESENTATION_LIMITS } from '../../panels/shared/p
 import type { PanelExecutor, PanelRequest } from '../../panels/shared/presentation-host';
 import type { AutomationTool, ToolEffects } from './execution';
 
+// Keep the file limits in the introduction and in both tools' item schemas in sync.
+export const FILE_PANEL_SUPPORT =
+  'File panels accept UTF-8 text up to 5 MiB (including SVG and static HTML) or PNG, JPEG, GIF, WebP, AVIF and BMP images up to 10 MiB. Do not pass PDFs, Office documents (DOCX, XLSX, PPTX), archives, audio, video, unlisted image formats such as HEIC, other binaries, folders or oversized files.';
+
 // What each panel tool does to the user's panels: listing changes nothing, and none ends what a panel
 // shows.
 const EFFECTS = {
@@ -89,7 +93,7 @@ export function panelTools(
     .min(1)
     .max(p.items)
     .describe(
-      `Show up to ${String(p.items)} items in order, one panel each. Use kind file with the absolute path for saved files, including SVG and static HTML. Use kind browser with the id from browser_open as tabId for a web page or interactive HTML. Use kind computer with the window’s target.id from computer_windows as targetId. Use kind artifact for inline Markdown, a base64 image with pixel dimensions, a table of named columns and rows, or an earlier artifactId.`,
+      `Show up to ${String(p.items)} items in order, one panel each. Use kind file with the absolute path. ${FILE_PANEL_SUPPORT} Use kind browser with the id from browser_open as tabId for a web page or interactive HTML. Use kind computer with the window’s target.id from computer_windows as targetId. Use kind artifact for inline Markdown, a base64 PNG, JPEG, GIF or WebP image with pixel dimensions, a table of named columns and rows, or an earlier artifactId.`,
     );
   function tool(
     name: keyof typeof EFFECTS,
@@ -173,7 +177,7 @@ export function panelTools(
     ),
     tool(
       'panel_present',
-      'Open or preview a local file (SVG, images, Markdown, JSON, CSV, code or static HTML) in the 3mukon-code file panel, or show a browser tab, window preview or result beside this session. Show saved files, including new ones, here unless the user requests an external viewer. File panels display UTF-8 text and PNG, JPEG, GIF, WebP, AVIF and BMP images. For folders or unsupported formats such as PDF, explain the limit and offer a suitable viewer. Compare items side by side or hand work over without taking keyboard focus. Keep intermediate work in the background. Use the same reuseKey and latest version to replace a presentation. This reopens all its panels. If the user closed a panel, reopen it only for good reason, such as a new request. A refusal gives the current state when available.',
+      'Open or preview a local file (Markdown, JSON, XML, YAML, TOML, CSV, TSV, SVG, static HTML, code or supported images) or show a browser tab, window preview or result beside this session. Check the file formats and sizes in items first. A verified file result confirms panel placement only. For unsupported files, explain the limit and offer a compatible preview. Open an external viewer only on request. Compare items without taking keyboard focus. Keep intermediate work in the background. Use the same reuseKey and latest version to replace a presentation. This reopens all its panels. If the user closed a panel, reopen it only for good reason, such as a new request. A refusal gives the current state when available.',
       present,
       (args) => ({ kind: 'present', ...present.parse(args) }),
     ),

@@ -26,6 +26,7 @@ import {
 import type { HostApproval } from '../../sessions/shared/automation';
 import { AutomationBroker, type BrokerAccess } from './broker';
 import { MAX_ARGUMENT_BYTES, type AutomationTool } from './execution';
+import { FILE_PANEL_SUPPORT } from './panel-tools';
 import { sessionTools } from './session-tools';
 import { TOOLSET_NAME } from '../../sessions/shared/tools';
 
@@ -37,9 +38,11 @@ const PATH = '/mcp';
 // A provider may show only the start of these instructions before tool search. Lead with the
 // actions and names an agent needs to find each group. The tools describe their own arguments.
 const instructions = [
-  'To open or preview a local file (including SVG) for the user, default to panel_present in 3mukon-code. Show sites with browser_open then panel_present. Find Mac apps with computer_targets. Delegate with provider_list and session_start.',
-  'Search for tools by name if needed. When asked to open, show or preview something for the user, present it beside this session by default. Check the panel result before reporting success. Keep your own reading and checks in the background.',
-  'For saved files, including those you just created, use panel_present with a file item and its absolute path. This includes text, images and local HTML for static reading or source editing. Use macOS open or Quick Look (qlmanage) only when the user requests an external viewer. If the editor denies access to an existing file, give a Markdown link to the file so the user can confirm a read-only preview.',
+  'If asked to open or preview a local file, default to panel_present only for UTF-8 text, SVG or listed images. No PDF or Office. Sites use browser_open then panel_present, apps computer_targets. Delegate with provider_list and session_start.',
+  'Search for tools by name if needed. Keep your own checks in the background. Check the panel result before reporting success. A verified file result confirms panel placement only. The editor loads the file separately.',
+  FILE_PANEL_SUPPORT,
+  'For supported files, including new ones, pass a file item with the absolute path. Markdown, JSON, XML, YAML, TOML, CSV, TSV and SVG have rendered views. Choose the file view of local HTML for static reading or source editing. Other UTF-8 files such as code and logs open as text.',
+  'For unsupported files, give the path as plain text, explain the limit and offer a compatible preview or an external viewer. Use macOS open or Quick Look (qlmanage) only when the user requests an external viewer. If access to an existing supported file is denied, a Markdown link lets the user confirm a read-only preview.',
   'For websites and running web apps (including localhost), use browser_open with the HTTP or HTTPS url. For self-contained HTML that needs JavaScript, use browser_open with file set to its absolute path. It runs offline. To reopen it in this turn after edits or a close, pass a new actionId.',
   'browser_open starts in the background. To show the page, use panel_present with a browser item and the returned id as tabId. If you already have the tab, present it directly. Use browser_navigate for later web addresses, browser_snapshot, browser_act, browser_screenshot and browser_evaluate for page work, and browser_close to release unused tabs.',
   "Prefer the app's own browser. Honor the requested browser and ask before switching if unavailable. For a site in Chrome use sharing global. Since the browser tools reach only tabs they opened, never the user's own, explain this and ask before using computer tools on the user's existing tab.",

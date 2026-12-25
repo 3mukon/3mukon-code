@@ -23,6 +23,8 @@ describe('the built-in tools’ definitions', () => {
     expect(description('browser_open')).toMatch(/localhost.*interactive local HTML.*background/);
     expect(description('browser_open')).toContain('panel_present with kind browser');
     expect(description('browser_open')).toContain('id as tabId');
+    expect(description('browser_open')).toContain('only self-contained HTML');
+    expect(description('computer_targets')).toContain('UTF-8 text and supported images');
     expect(description('browser_navigate')).toContain('existing web tab');
     expect(description('computer_windows')).toContain('panel_present with kind computer');
     expect(description('computer_windows')).toContain('target.id as targetId');

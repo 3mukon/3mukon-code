@@ -83,6 +83,31 @@ afterEach(() => {
 });
 
 describe('the acknowledged panel host', () => {
+  it('uses the file service’s permission and resolved path regardless of extension', async () => {
+    const f = fixture();
+    for (const extension of ['PdF', 'xlsx']) {
+      const file = { kind: 'file' as const, path: `/allowed/report.${extension}` };
+      const p = shown(await f.run({ ...present(extension), items: [file] }));
+      expect(p.items[0]?.content).toEqual(file);
+      const update = {
+        kind: 'update' as const,
+        presentationId: p.id,
+        version: p.version,
+        title: 'Report',
+        items: [{ kind: 'file' as const, path: '/allowed/link' }],
+      };
+      f.file.mockResolvedValueOnce(null);
+      expect((await f.run(update)).outcome).toMatchObject({
+        status: 'refused',
+        code: 'sandbox-denied',
+        dispatched: false,
+      });
+      const path = `/allowed/revised.${extension}`;
+      f.file.mockResolvedValueOnce(path);
+      expect(shown(await f.run(update)).items[0]?.content).toEqual({ kind: 'file', path });
+    }
+  });
+
   it('exposes a browser mount only for an acknowledged open item belonging to the owner', async () => {
     const f = fixture();
     f.hold();

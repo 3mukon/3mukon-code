@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { CallToolResultSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
+import { MAX_EDITABLE_BYTES, MAX_IMAGE_BYTES } from '../../files/shared/files';
 import { PresentationHost } from '../../panels/main/presentation-host';
 import { FakePresentationWindow } from '../../panels/shared/presentation-fake';
 import { ARTIFACT_LIMITS, PRESENTATION_LIMITS } from '../../panels/shared/presentation';
@@ -83,6 +84,33 @@ it('points file preview requests to panel_present before and after tool search',
     expect(text).toContain('SVG');
   }
   expect(intro).toMatch(/local file.*panel_present/);
+  expect(intro).toContain('If asked');
+  expect(intro).toContain('only for UTF-8 text');
+  expect(intro).toContain('No PDF or Office');
+  const mib = (bytes: number) => `${String(bytes / (1024 * 1024))} MiB`;
+  const fileGuidance = [
+    `UTF-8 text up to ${mib(MAX_EDITABLE_BYTES)}`,
+    `PNG, JPEG, GIF, WebP, AVIF and BMP images up to ${mib(MAX_IMAGE_BYTES)}`,
+    'Do not pass PDFs',
+    'DOCX, XLSX, PPTX',
+    'archives, audio, video',
+    'HEIC',
+  ];
+  for (const words of fileGuidance) expect(instructions).toContain(words);
+  for (const name of ['panel_present', 'panel_update']) {
+    const tool = tools.find((entry) => entry.name === name);
+    for (const words of fileGuidance) {
+      expect(tool?.inputSchema.properties?.items).toHaveProperty(
+        'description',
+        expect.stringContaining(words),
+      );
+    }
+  }
+  expect(instructions).toContain('code and logs open as text');
+  expect(instructions).toContain('give the path as plain text');
+  expect(instructions).toContain('confirms panel placement only');
+  expect(present?.description).toContain('confirms panel placement only');
+  expect(instructions).toContain('offer a compatible preview');
   expect(instructions).toContain('macOS open or Quick Look (qlmanage) only');
   expect(instructions).toContain('read-only preview');
   const items = present?.inputSchema.properties?.items;
